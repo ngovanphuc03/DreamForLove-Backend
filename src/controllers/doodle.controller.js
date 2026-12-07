@@ -104,6 +104,42 @@ async function createDoodle(req, res, next) {
             return res.status(400).json({ error: 'strokes_data or image_base64 is required' });
         }
 
+        const MAX_STROKES = 600;
+        const MAX_TOTAL_POINTS = 30000;
+        const MAX_IMAGE_BASE64_CHARS = 2800000;
+
+        if (typeof image_base64 === 'string' && image_base64.length > MAX_IMAGE_BASE64_CHARS) {
+            return res.status(413).json({ error: 'Doodle image payload exceeds size limit' });
+        }
+
+        let parsedStrokes = [];
+        if (strokes_data !== undefined && strokes_data !== null) {
+            if (typeof strokes_data === 'string') {
+                try {
+                    parsedStrokes = JSON.parse(strokes_data);
+                } catch (_) {
+                    return res.status(400).json({ error: 'strokes_data must be valid JSON array' });
+                }
+            } else {
+                parsedStrokes = strokes_data;
+            }
+            if (!Array.isArray(parsedStrokes)) {
+                return res.status(400).json({ error: 'strokes_data must be an array' });
+            }
+            if (parsedStrokes.length > MAX_STROKES) {
+                return res.status(413).json({ error: 'Too many strokes in doodle' });
+            }
+            let totalPoints = 0;
+            for (const s of parsedStrokes) {
+                if (s && Array.isArray(s.points)) {
+                    totalPoints += s.points.length;
+                    if (totalPoints > MAX_TOTAL_POINTS) {
+                        return res.status(413).json({ error: 'Doodle stroke data exceeds point limit' });
+                    }
+                }
+            }
+        }
+
         if (parent_doodle_id) {
             const parentCheck = await query(
                 'SELECT 1 FROM love_doodles WHERE id = $1 AND couple_room_id = $2',
@@ -114,9 +150,7 @@ async function createDoodle(req, res, next) {
             }
         }
 
-        const strokesJson = typeof strokes_data === 'string'
-            ? strokes_data
-            : JSON.stringify(strokes_data || []);
+        const strokesJson = JSON.stringify(parsedStrokes);
 
         const result = await query(
             `INSERT INTO love_doodles 

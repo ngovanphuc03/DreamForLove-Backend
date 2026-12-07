@@ -158,6 +158,31 @@ describe('Doodle Controller', () => {
             expect(res.status).toHaveBeenCalledWith(201);
             expect(res.json.mock.calls[0][0].doodle.is_chain).toBe(true);
         });
+
+        it('should return 413 when strokes_data exceeds stroke limit', async () => {
+            const tooManyStrokes = Array.from({ length: 601 }, () => ({ points: [] }));
+            const req = mockReq({
+                body: { strokes_data: tooManyStrokes },
+            });
+            const res = mockRes();
+            const next = mockNext();
+
+            await createDoodle(req, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(413);
+        });
+
+        it('should return 413 when image_base64 exceeds size limit', async () => {
+            const req = mockReq({
+                body: { image_base64: 'a'.repeat(2800001) },
+            });
+            const res = mockRes();
+            const next = mockNext();
+
+            await createDoodle(req, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(413);
+        });
     });
 
     describe('DELETE /api/doodles/:id', () => {
