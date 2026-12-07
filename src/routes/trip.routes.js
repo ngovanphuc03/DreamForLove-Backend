@@ -14,6 +14,7 @@ router.get(
     [
         query('page').optional().isInt({ min: 1 }),
         query('limit').optional().isInt({ min: 1, max: 50 }),
+        query('is_done').optional().isIn(['true', 'false']),
     ],
     validateRequest,
     tripCtrl.list
@@ -26,6 +27,8 @@ router.post(
         body('location').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
         body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1500 }),
         body('planned_date').optional({ nullable: true }).isISO8601(),
+        body('planned_time').optional({ nullable: true }).isString().trim().isLength({ max: 16 }),
+        body('trip_type').optional({ nullable: true }).isIn(['date', 'travel']),
     ],
     validateRequest,
     tripCtrl.create
@@ -36,9 +39,13 @@ router.patch(
     [
         param('id').isUUID(),
         body('title').optional().isString().trim().isLength({ max: 120 }),
-        body('location').optional().isString().trim().isLength({ max: 255 }),
+        body('location').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
         body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1500 }),
         body('planned_date').optional({ nullable: true }).isISO8601(),
+        body('planned_time').optional({ nullable: true }).isString().trim().isLength({ max: 16 }),
+        body('trip_type').optional({ nullable: true }).isIn(['date', 'travel']),
+        body('memory_note').optional({ nullable: true }).isString().trim().isLength({ max: 1500 }),
+        body('rating').optional({ nullable: true }).isInt({ min: 1, max: 5 }),
         body('is_done').optional().isBoolean(),
     ],
     validateRequest,
@@ -59,7 +66,8 @@ router.patch(
     '/:id/packing',
     [
         param('id').isUUID(),
-        body('packing_list').isArray(),
+        body('packing_list').optional().isArray(),
+        body('packing_items').optional().isArray(),
     ],
     validateRequest,
     tripCtrl.updatePackingList

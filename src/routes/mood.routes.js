@@ -1,5 +1,5 @@
 const express = require('express');
-const { body, query } = require('express-validator');
+const { body, param, query } = require('express-validator');
 const moodCtrl = require('../controllers/mood.controller');
 const { verifyAuth } = require('../middleware/auth.middleware');
 const { requireCouple } = require('../middleware/couple.middleware');
@@ -23,15 +23,31 @@ router.get(
     moodCtrl.getHistory
 );
 
-// POST /api/mood – log a new mood
+// POST /api/mood – log a new mood (10 Gen Z couple moods + validated voice note!)
 router.post(
     '/',
     [
-        body('type').isIn(['happy', 'sad', 'miss', 'angry', 'love']),
-        body('note').optional().isString().trim().isLength({ max: 500 }),
+        body('type').isIn(['happy', 'sad', 'miss', 'angry', 'love', 'pout', 'tired', 'hungry', 'sleepy', 'anxious']),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 500 }),
+        body('voice_note_base64').optional({ nullable: true }).isString().isLength({ max: 500000 }),
+        body('voice_duration_seconds').optional({ nullable: true }).isInt({ min: 0, max: 15 }),
     ],
     validateRequest,
     moodCtrl.create
 );
+
+// POST /api/mood/:id/react – react/comfort partner's mood
+router.post(
+    '/:id/react',
+    [
+        param('id').isUUID(),
+        body('emoji').isString().trim().isLength({ min: 1, max: 12 }),
+    ],
+    validateRequest,
+    moodCtrl.reactToMood
+);
+
+// DELETE /api/mood/:id – delete own mood entry
+router.delete('/:id', [param('id').isUUID()], validateRequest, moodCtrl.remove);
 
 module.exports = router;

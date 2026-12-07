@@ -15,9 +15,10 @@ router.post(
     verifyAuth,
     [
         body('display_name').optional().isString().trim(),
-        body('photo_url').optional().isString(),
-        body('gender').optional().isString().trim(),
-        body('birth_date').optional(),
+        body('photo_url').optional({ nullable: true }).isString(),
+        body('gender').optional({ nullable: true }).isString().trim(),
+        body('birth_date').optional({ nullable: true }),
+        body('pronoun_label').optional({ nullable: true }).isString().trim().isLength({ max: 32 }),
     ],
     validateRequest,
     authCtrl.login
@@ -29,9 +30,10 @@ router.put(
     verifyAuth,
     [
         body('display_name').optional().isString().trim(),
-        body('photo_url').optional().isString(),
-        body('gender').optional().isString().trim(),
-        body('birth_date').optional(),
+        body('photo_url').optional({ nullable: true }).isString(),
+        body('gender').optional({ nullable: true }).isString().trim(),
+        body('birth_date').optional({ nullable: true }),
+        body('pronoun_label').optional({ nullable: true }).isString().trim().isLength({ max: 32 }),
     ],
     validateRequest,
     authCtrl.login
@@ -48,8 +50,8 @@ router.patch(
         body().custom((value) => {
             const token = value?.token ?? value?.fcm_token;
 
-            // allow clearing token on logout/device revoke
-            if (token === null) {
+            // allow clearing token on logout/device revoke (null or empty string)
+            if (token === null || token === undefined || (typeof token === 'string' && !token.trim().length)) {
                 return true;
             }
 
@@ -58,9 +60,6 @@ router.patch(
             }
 
             const trimmed = token.trim();
-            if (!trimmed.length) {
-                throw new Error('token must not be empty');
-            }
 
             // FCM registration token is typically URL-safe base64-ish + punctuation.
             // Keep format strict enough to block obvious invalid payloads.
@@ -79,7 +78,8 @@ router.patch(
     authCtrl.updateFcmToken
 );
 
-// DELETE /api/auth/account - permanently delete account
+// DELETE /api/auth/account & /api/auth/me - permanently delete account
 router.delete('/account', verifyAuth, authCtrl.deleteAccount);
+router.delete('/me', verifyAuth, authCtrl.deleteAccount);
 
 module.exports = router;

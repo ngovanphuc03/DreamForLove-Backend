@@ -34,4 +34,15 @@ router.post(
     dailyQaCtrl.submitAnswer
 );
 
+// POST /api/couple/daily-qa/remind – gently remind partner to answer today's Q&A
+router.post('/remind', dailyQaCtrl.remindPartner);
+
+// POST /api/couple/daily-qa/:id/react – react with emoji on partner's unlocked Q&A answer
+router.post(
+    '/:id/react',
+    [body('emoji').isString().trim().isLength({ min: 1, max: 12 })],
+    validateRequest,
+    dailyQaCtrl.reactToQa
+);
+
 module.exports = router;

@@ -113,6 +113,13 @@ router.patch(
     coupleCtrl.updateSecretLoveNote
 );
 
+// GET /api/couple/love-letters – archive of secret love letters
+router.get('/love-letters', requireCouple, coupleCtrl.getLoveLetters);
+
+// GET & PUT /api/couple/cheatsheet – "Gu Của Người Ấy" (Partner Cheatsheet)
+router.get('/cheatsheet', requireCouple, coupleCtrl.getCheatsheet);
+router.put('/cheatsheet', requireCouple, coupleCtrl.updateCheatsheet);
+
 // ── Milestones ──────────────────────────────────────────────────
 router.get('/milestones', requireCouple, coupleCtrl.getMilestones);
 router.post(

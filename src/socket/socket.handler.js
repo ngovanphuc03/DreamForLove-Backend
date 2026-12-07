@@ -322,7 +322,7 @@ function initSocket(io) {
             if (!socket.coupleRoomId) {
                 return socket.emit('error', { message: 'Not in a couple room' });
             }
-            const VALID_MOODS = ['happy', 'sad', 'miss', 'angry', 'love'];
+            const VALID_MOODS = ['happy', 'sad', 'miss', 'angry', 'love', 'pout', 'tired', 'hungry', 'sleepy', 'anxious'];
             if (!VALID_MOODS.includes(moodType)) {
                 return socket.emit('error', { message: 'Invalid mood type' });
             }
@@ -955,24 +955,37 @@ function initSocket(io) {
             }
         });
 
-        // ── Event: food proposal / invitation ────────────────────────────────────
+        // ── Event: food proposal / invitation (persisted in couple_rooms.pending_food_proposal!) ──
         socket.on('food:propose', async (payload = {}) => {
             if (!socket.coupleRoomId) return;
             const senderName = socket.dbUser.display_name || 'Người ấy';
-            const { foodName, emoji, category, location } = payload;
+            const { foodName, emoji, category, location, foodId } = payload;
 
-            // Broadcast to partner in room
-            socket.to(`room:${socket.coupleRoomId}`).emit('food:proposed', {
+            const proposal = {
                 senderId: userId,
                 senderName,
+                foodId: foodId || null,
                 foodName: foodName || 'Món ngon',
                 emoji: emoji || '🍲',
                 category: category || '',
                 location: location || '',
+                status: 'pending',
                 proposedAt: new Date().toISOString(),
-            });
+            };
 
-            // If partner is offline, send FCM push notification
+            try {
+                await query('UPDATE couple_rooms SET pending_food_proposal = $2::jsonb WHERE id = $1', [
+                    socket.coupleRoomId,
+                    JSON.stringify(proposal),
+                ]);
+            } catch (dbErr) {
+                logger.warn(`[Socket] persist pending_food_proposal failed: ${dbErr.message}`);
+            }
+
+            // Broadcast to partner in room
+            socket.to(`room:${socket.coupleRoomId}`).emit('food:proposed', proposal);
+
+            // If partner is offline, send FCM push notification (include location & category!)
             try {
                 const partnerRes = await query(
                     `SELECT u.id, u.fcm_token
@@ -984,7 +997,7 @@ function initSocket(io) {
                 );
                 if (partnerRes.rows.length) {
                     const partner = partnerRes.rows[0];
-                    if (partner.fcm_token) {
+                    if (partner.fcm_token && !isUserOnline(partner.id)) {
                         const title = `${emoji || '🍜'} Kèo ăn uống từ ${senderName}!`;
                         const body = `${senderName} rủ bạn đi ăn ${foodName || 'món này'}. Vào duyệt liền nhé 💕`;
                         await sendPushNotification({
@@ -995,6 +1008,8 @@ function initSocket(io) {
                                 type: 'FOOD_PROPOSE',
                                 foodName: String(foodName || ''),
                                 emoji: String(emoji || '🍲'),
+                                category: String(category || ''),
+                                location: String(location || ''),
                                 senderName: String(senderName),
                             },
                         });
@@ -1005,11 +1020,34 @@ function initSocket(io) {
             }
         });
 
-        // ── Event: food proposal response ────────────────────────────────────────
+        // ── Event: food proposal response (updates persistence + sends offline FCM to proposer!) ──
         socket.on('food:response', async (payload = {}) => {
             if (!socket.coupleRoomId) return;
             const responderName = socket.dbUser.display_name || 'Người ấy';
             const { foodName, emoji, accepted } = payload;
+            const isAccepted = Boolean(accepted);
+
+            try {
+                if (isAccepted) {
+                    const curRes = await query('SELECT pending_food_proposal FROM couple_rooms WHERE id = $1', [socket.coupleRoomId]);
+                    const cur = curRes.rows[0]?.pending_food_proposal || {};
+                    const nextProp = {
+                        ...cur,
+                        foodName: foodName || cur.foodName || 'Món ăn',
+                        emoji: emoji || cur.emoji || '🍲',
+                        status: 'accepted',
+                        responderId: userId,
+                        responderName,
+                        respondedAt: new Date().toISOString(),
+                    };
+                    await query('UPDATE couple_rooms SET pending_food_proposal = $2::jsonb WHERE id = $1', [
+                        socket.coupleRoomId,
+                        JSON.stringify(nextProp),
+                    ]);
+                } else {
+                    await query('UPDATE couple_rooms SET pending_food_proposal = NULL WHERE id = $1', [socket.coupleRoomId]);
+                }
+            } catch (_) {}
 
             // Broadcast response to room
             socket.to(`room:${socket.coupleRoomId}`).emit('food:responded', {
@@ -1017,9 +1055,38 @@ function initSocket(io) {
                 responderName,
                 foodName: foodName || 'Món ăn',
                 emoji: emoji || '🍲',
-                accepted: Boolean(accepted),
+                accepted: isAccepted,
                 respondedAt: new Date().toISOString(),
             });
+
+            // Notify proposer if offline so they never miss the verdict!
+            try {
+                const partnerRes = await query(
+                    `SELECT u.id, u.fcm_token
+                     FROM users u
+                     JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+                     WHERE cr.id = $1 AND u.id != $2 AND cr.status = 'active'
+                     LIMIT 1`,
+                    [socket.coupleRoomId, userId]
+                );
+                const partner = partnerRes.rows[0];
+                if (partner?.fcm_token && !isUserOnline(partner.id)) {
+                    await sendPushNotification({
+                        token: partner.fcm_token,
+                        title: isAccepted
+                            ? `🎉 ${responderName} chốt kèo ${foodName || 'món này'}!`
+                            : `🙈 ${responderName} muốn đổi món khác`,
+                        body: isAccepted
+                            ? `Chuẩn bị đi ăn ${foodName || 'ngay thôi'} nhé 💕`
+                            : 'Vào LOVE+ rút lại lá bài món mới nha ✨',
+                        data: {
+                            type: 'FOOD_PROPOSE',
+                            foodName: String(foodName || ''),
+                            accepted: String(isAccepted),
+                        },
+                    });
+                }
+            } catch (_) {}
         });
 
         // ── Event: period SOS alert ──────────────────────────────────────────────

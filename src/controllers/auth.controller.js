@@ -19,23 +19,26 @@ async function login(req, res, next) {
         const hasPhotoUrl = Object.prototype.hasOwnProperty.call(body, 'photo_url');
         const hasGender = Object.prototype.hasOwnProperty.call(body, 'gender');
         const hasBirthDate = Object.prototype.hasOwnProperty.call(body, 'birth_date');
+        const hasPronounLabel = Object.prototype.hasOwnProperty.call(body, 'pronoun_label');
 
         const display_name = hasDisplayName ? body.display_name : null;
-        const photo_url = hasPhotoUrl ? body.photo_url : null;
+        const photo_url = hasPhotoUrl ? (body.photo_url || null) : null;
         const gender = hasGender ? (body.gender || null) : null;
         const birth_date = hasBirthDate && body.birth_date ? body.birth_date : null;
+        const pronoun_label = hasPronounLabel ? (body.pronoun_label || null) : null;
 
         // Upsert user (create or update)
         const result = await query(
-            `INSERT INTO users (id, firebase_uid, email, display_name, photo_url, provider, gender, birth_date)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            `INSERT INTO users (id, firebase_uid, email, display_name, photo_url, provider, gender, birth_date, pronoun_label)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              ON CONFLICT (firebase_uid) DO UPDATE SET
-               email        = COALESCE(EXCLUDED.email, users.email),
-               display_name = CASE WHEN $9 THEN EXCLUDED.display_name ELSE users.display_name END,
-               photo_url    = CASE WHEN $10 THEN EXCLUDED.photo_url ELSE users.photo_url END,
-               gender       = CASE WHEN $11 THEN EXCLUDED.gender ELSE users.gender END,
-               birth_date   = CASE WHEN $12 THEN EXCLUDED.birth_date ELSE users.birth_date END,
-               updated_at   = NOW()
+               email         = COALESCE(EXCLUDED.email, users.email),
+               display_name  = CASE WHEN $10 THEN EXCLUDED.display_name ELSE users.display_name END,
+               photo_url     = CASE WHEN $11 THEN EXCLUDED.photo_url ELSE users.photo_url END,
+               gender        = CASE WHEN $12 THEN EXCLUDED.gender ELSE users.gender END,
+               birth_date    = CASE WHEN $13 THEN EXCLUDED.birth_date ELSE users.birth_date END,
+               pronoun_label = CASE WHEN $14 THEN EXCLUDED.pronoun_label ELSE users.pronoun_label END,
+               updated_at    = NOW()
              RETURNING *,
                CASE 
                  WHEN birth_date IS NOT NULL 
@@ -51,17 +54,19 @@ async function login(req, res, next) {
                 provider,
                 gender,
                 birth_date,
+                pronoun_label,
                 hasDisplayName,
                 hasPhotoUrl,
                 hasGender,
                 hasBirthDate,
+                hasPronounLabel,
             ]
         );
 
         const user = result.rows[0];
 
-        // Auto-assign female_user_id in couple_period_settings if user marks gender as female
-        if (gender === 'female' && user?.id) {
+        // Sync female_user_id in couple_period_settings when gender changes (handles both setting AND unsetting!)
+        if (hasGender && user?.id) {
             try {
                 const roomRes = await query(
                     `SELECT id FROM couple_rooms 
@@ -69,16 +74,26 @@ async function login(req, res, next) {
                     [user.id]
                 );
                 if (roomRes.rows.length) {
-                    await query(
-                        `INSERT INTO couple_period_settings (couple_room_id, female_user_id, updated_at)
-                         VALUES ($1, $2, NOW())
-                         ON CONFLICT (couple_room_id)
-                         DO UPDATE SET female_user_id = $2, updated_at = NOW()`,
-                        [roomRes.rows[0].id, user.id]
-                    );
+                    const roomId = roomRes.rows[0].id;
+                    if (gender === 'female') {
+                        await query(
+                            `INSERT INTO couple_period_settings (couple_room_id, female_user_id, updated_at)
+                             VALUES ($1, $2, NOW())
+                             ON CONFLICT (couple_room_id)
+                             DO UPDATE SET female_user_id = COALESCE(couple_period_settings.female_user_id, $2), updated_at = NOW()`,
+                            [roomId, user.id]
+                        );
+                    } else {
+                        await query(
+                            `UPDATE couple_period_settings
+                             SET female_user_id = NULL, updated_at = NOW()
+                             WHERE couple_room_id = $1 AND female_user_id = $2`,
+                            [roomId, user.id]
+                        );
+                    }
                 }
             } catch (assignErr) {
-                logger.warn(`[Auth] Auto-assign female_user_id warning: ${assignErr.message}`);
+                logger.warn(`[Auth] Sync female_user_id warning: ${assignErr.message}`);
             }
         }
 
@@ -116,7 +131,7 @@ async function getMe(req, res, next) {
 async function updateFcmToken(req, res, next) {
     try {
         const rawToken = req.body.token ?? req.body.fcm_token;
-        const token = typeof rawToken === 'string' ? rawToken.trim() : null;
+        const token = typeof rawToken === 'string' && rawToken.trim().length > 0 ? rawToken.trim() : null;
 
         await query(
             'UPDATE users SET fcm_token = $1, updated_at = NOW() WHERE firebase_uid = $2',
@@ -167,7 +182,9 @@ async function deleteAccount(req, res, next) {
                     }
                 };
 
-                await safeDelete('DELETE FROM pairing_codes WHERE created_by = $1', [userId]);
+                await safeDelete('DELETE FROM pairing_codes WHERE user_id = $1', [userId]);
+                await safeDelete('DELETE FROM love_letters WHERE author_id = $1', [userId]);
+                await safeDelete('DELETE FROM partner_cheatsheets WHERE user_id = $1', [userId]);
                 await safeDelete('DELETE FROM wish_items WHERE added_by = $1', [userId]);
                 await safeDelete('DELETE FROM food_items WHERE added_by = $1', [userId]);
                 await safeDelete('DELETE FROM trip_plans WHERE added_by = $1', [userId]);

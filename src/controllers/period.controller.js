@@ -1,6 +1,6 @@
 const { getPool } = require('../config/database');
 const logger = require('../config/logger');
-const { getIO } = require('../socket/socket.handler');
+const { getIO, isUserOnline } = require('../socket/socket.handler');
 const { sendPushNotification } = require('../config/firebase');
 
 let tablesEnsured = false;
@@ -400,7 +400,9 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
     let progesteroneLevel = 'Cao';
     let energyScore = 65;
     let title = 'Pha Hoàng Thể (Thư Giãn & Ấm Áp) 🌙';
-    let advice = 'Progesterone tăng giúp cơ thể nàng ấm áp, thích không gian yên tĩnh và bình an. Thích hợp cho buổi hẹn hò xem phim nhẹ nhàng tại gia!';
+    let advice = 'Progesterone tăng giúp cơ thể ấm áp, thích không gian yên tĩnh và bình an. Thích hợp cho buổi hẹn hò xem phim nhẹ nhàng tại gia!';
+    let adviceForSelf = 'Cơ thể bạn đang cần sự êm dịu và giấc ngủ sâu hơn một chút. Hãy ưu tiên buổi tối thư giãn, nghe nhạc chill và nghỉ sớm nhé 🌙';
+    let adviceForPartner = 'Progesterone tăng giúp người ấy thích không gian yên tĩnh, bình an. Rủ nhau xem phim cuộn chăn tại nhà là chuẩn bài nhất 🌙';
     let isPeriodToday = false;
     let isPmsToday = false;
     let isOvulationToday = false;
@@ -419,7 +421,9 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
         energyScore = 30;
         isPeriodToday = true;
         title = `Pha Hành Kinh (Ngày ${normalizedDay}/${periodDuration}) 🍓`;
-        advice = 'Estrogen & Progesterone ở mức thấp nhất. Nàng dễ đau bụng dưới, chuột rút, đau lưng và mệt mỏi. Nhớ chuẩn bị túi chườm ấm 40°C, pha trà gừng ấm và bồi bổ chất sắt cho nàng nhé!';
+        advice = 'Estrogen & Progesterone ở mức thấp nhất. Dễ đau bụng dưới, mỏi lưng và mệt mỏi. Nhớ giữ ấm bụng, uống trà gừng ấm và nghỉ ngơi thật nhiều nhé!';
+        adviceForSelf = 'Hôm nay là ngày cần được chiều chuộng nhất! Giữ ấm bụng bằng túi chườm 40°C, uống nước ấm, bổ sung sắt và cho phép bản thân nghỉ ngơi nhé 🍓';
+        adviceForPartner = 'Người ấy đang trong ngày dâu nên dễ đau bụng & mệt mỏi. Chủ động pha trà gừng ấm, chuẩn bị túi chườm và ôm dỗ nhẹ nhàng nhé 🍓';
     } else if (normalizedDay < fertileWindowStart) {
         // 2. Follicular Phase
         phase = 'follicular';
@@ -433,7 +437,9 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
         progesteroneLevel = 'Thấp';
         energyScore = 85;
         title = `Pha Nang Trứng (Tái Tạo Năng Lượng) 🌱`;
-        advice = 'Estrogen tăng mạnh giúp da dẻ nàng sáng mịn, tinh thần phấn chấn và tràn đầy sức sống. Đây là thời điểm lý tưởng nhất để hẹn hò, khám phá địa điểm mới hoặc tập thể dục cùng nhau!';
+        advice = 'Estrogen tăng mạnh giúp tinh thần phấn chấn và tràn đầy sức sống. Thời điểm lý tưởng để hẹn hò khám phá quán mới cùng nhau!';
+        adviceForSelf = 'Năng lượng của bạn đang lên cao và da dẻ rạng rỡ! Rất hợp lên kèo đi dạo, chụp ảnh đẹp hoặc thử trải nghiệm mới cùng người ấy 🌱';
+        adviceForPartner = 'Người ấy đang tràn đầy năng lượng và vui vẻ! Rủ đi hẹn hò quán mới, dạo phố hoặc workshop cuối tuần là hết ý 🌱';
     } else if (normalizedDay >= fertileWindowStart && normalizedDay <= fertileWindowEnd) {
         // 3. Ovulation Window - Flo Clinical standard tiers
         phase = 'ovulation';
@@ -467,7 +473,9 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
         estrogenLevel = 'Cực đại (Peak)';
         progesteroneLevel = 'Bắt đầu tăng';
         energyScore = 95;
-        advice = 'Nàng đang ở đỉnh cao quyến rũ, nữ tính và muốn được gần gũi nhất chu kỳ. LƯU Ý Y KHOA: Khả năng thụ thai ở mức ĐỈNH ĐIỂM, hãy lưu ý biện pháp bảo vệ an toàn nếu chưa sẵn sàng đón em bé!';
+        advice = 'Giai đoạn tự tin và gần gũi nhất chu kỳ. Lưu ý y khoa: Khả năng thụ thai ở mức cao, hãy dùng biện pháp bảo vệ an toàn nếu chưa có kế hoạch nhé!';
+        adviceForSelf = 'Bạn đang ở đỉnh cao rạng rỡ và cuốn hút nhất chu kỳ ✨ Lưu ý: khả năng thụ thai đang cao, nhớ bảo vệ an toàn nếu chưa có kế hoạch nhé!';
+        adviceForPartner = 'Người ấy đang rất tự tin và muốn được gần gũi. Nhớ tinh tế quan tâm và chủ động biện pháp bảo vệ an toàn nếu hai bạn chưa có kế hoạch nhé 🌟';
     } else {
         // 4. Luteal Phase (with PMS in the last 4 days)
         if (daysUntilNext <= 4) {
@@ -483,7 +491,9 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
             energyScore = 45;
             isPmsToday = true;
             title = `Giai Đoạn PMS (Còn ${daysUntilNext} ngày đến kỳ) ⚠️`;
-            advice = 'Giai đoạn tiền kinh nguyệt (PMS): Hormone sụt giảm nhanh khiến nàng dễ nhạy cảm, cáu gắt vô cớ, mỏi mệt và thèm đồ ngọt. Hãy kiên nhẫn nhường nhịn, chuẩn bị trà sữa ấm và ôm dỗ nàng nhiều hơn!';
+            advice = 'Giai đoạn tiền kinh nguyệt (PMS): hormone giảm nhanh khiến cơ thể dễ nhạy cảm, mỏi mệt và thèm ngọt. Hãy nhẹ nhàng, ấm áp và lắng nghe nhau nhiều hơn nhé!';
+            adviceForSelf = 'Hormone đang thay đổi trước kỳ nên bạn có thể hơi nhạy cảm, mỏi lưng hoặc thèm đồ ngọt — hoàn toàn bình thường thôi! Đừng ngại nhắn người ấy dỗ dành nhé 💕';
+            adviceForPartner = 'Giai đoạn tiền kinh nguyệt (PMS): người ấy dễ mỏi mệt, nhạy cảm và thèm đồ ngọt hơn bình thường. Kiên nhẫn lắng nghe, mua món ruột và ôm thật ấm nhé 🧋';
         } else {
             phase = 'luteal';
             phaseName = 'Pha Hoàng Thể';
@@ -496,7 +506,9 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
             progesteroneLevel = 'Đỉnh cao';
             energyScore = 65;
             title = `Pha Hoàng Thể (Thư Giãn & Ấm Áp) 🌙`;
-            advice = 'Progesterone tăng giúp cơ thể nàng ấm áp, thích không gian yên tĩnh và bình an. Thích hợp cho buổi hẹn hò xem phim nhẹ nhàng tại gia!';
+            advice = 'Progesterone tăng giúp cơ thể ấm áp, thích không gian yên tĩnh và bình an. Thích hợp cho buổi hẹn hò xem phim nhẹ nhàng tại gia!';
+            adviceForSelf = 'Cơ thể đang ở nhịp êm dịu, dễ thèm giấc ngủ ngon. Tự thưởng một tối skincare, uống trà ấm và tránh thức khuya nhé 🌙';
+            adviceForPartner = 'Progesterone giúp người ấy thích không gian ấm cúng, yên tĩnh. Một buổi tối xem phim ăn vặt nhẹ nhàng sẽ ghi điểm tuyệt đối 🌙';
         }
     }
 
@@ -527,6 +539,8 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
         isOvulationToday,
         title,
         advice,
+        adviceForSelf,
+        adviceForPartner,
     };
 }
 
@@ -599,7 +613,19 @@ async function getPeriodData(req, res) {
         const row = result.rows[0];
         const cycleStats = await computeCycleStats(pool, coupleRoomId, row.cycle_length, row.period_duration);
         const effectiveCycleLength = cycleStats.hasHistory ? cycleStats.avgCycleLength : row.cycle_length;
-        const effectiveDuration = cycleStats.hasHistory ? cycleStats.avgPeriodDuration : row.period_duration;
+        // Respect explicitly recorded end_date on the active cycle so "Đánh dấu hết kỳ" stops showing isPeriodToday!
+        let effectiveDuration = cycleStats.hasHistory ? cycleStats.avgPeriodDuration : row.period_duration;
+        const activeCycleRes = await pool.query(
+            `SELECT start_date::text as start_date, end_date::text as end_date, period_duration
+             FROM couple_period_cycles
+             WHERE couple_room_id = $1
+             ORDER BY start_date DESC LIMIT 1`,
+            [coupleRoomId]
+        );
+        const latestCycle = activeCycleRes.rows[0];
+        if (latestCycle && latestCycle.end_date && latestCycle.period_duration) {
+            effectiveDuration = latestCycle.period_duration;
+        }
 
         const statusData = calculatePeriodStatus(
             row.last_period_date,
@@ -644,20 +670,19 @@ async function getPeriodData(req, res) {
             }
         }
 
-        // 2. BBT Biphasic Thermal Shift Analysis (Flo Standard)
-        // Detects if Basal Body Temperature rose by >= 0.2°C sustained for 3+ consecutive days
+        // 2. BBT Biphasic Thermal Shift Analysis (Flo Standard — safe parseFloat on Postgres NUMERIC strings!)
         let bbtShiftDetected = false;
         let bbtOvulationDate = null;
         const tempLogs = recentLogs
-            .filter(l => l.temperature && l.temperature >= 35.8 && l.temperature <= 38.5)
+            .map(l => ({ ...l, tempNum: l.temperature !== null && l.temperature !== undefined ? parseFloat(l.temperature) : NaN }))
+            .filter(l => Number.isFinite(l.tempNum) && l.tempNum >= 35.8 && l.tempNum <= 38.5)
             .sort((a, b) => new Date(a.log_date) - new Date(b.log_date));
 
         if (tempLogs.length >= 6) {
-            // Compute rolling baseline of lower temperatures
             for (let i = 5; i < tempLogs.length; i++) {
-                const baseline = tempLogs.slice(i - 5, i).reduce((sum, item) => sum + item.temperature, 0) / 5;
+                const baseline = tempLogs.slice(i - 5, i).reduce((sum, item) => sum + item.tempNum, 0) / 5;
                 const nextThree = tempLogs.slice(i, i + 3);
-                if (nextThree.length === 3 && nextThree.every(item => item.temperature >= baseline + 0.18)) {
+                if (nextThree.length === 3 && nextThree.every(item => item.tempNum >= baseline + 0.18)) {
                     bbtShiftDetected = true;
                     bbtOvulationDate = tempLogs[i - 1]?.log_date || tempLogs[i].log_date;
                     break;
@@ -719,6 +744,7 @@ async function getPeriodData(req, res) {
 
         return res.json({
             ...fusedStatus,
+            advice: isCurrentUserFemale ? (fusedStatus.adviceForSelf || fusedStatus.advice) : (fusedStatus.adviceForPartner || fusedStatus.advice),
             cycleStats,
             emergencyAlert,
             emergencyPillNotice,
@@ -729,6 +755,8 @@ async function getPeriodData(req, res) {
             notes: row.notes || '',
             femaleUserId,
             isCurrentUserFemale,
+            shareLevel: row.share_level || 'gentle',
+            hiddenForRoom: Boolean(row.hidden_for_room),
             updatedAt: row.updated_at,
         });
     } catch (err) {
@@ -778,12 +806,20 @@ async function updatePeriodSettings(req, res) {
             notes,
             asFemale: rawAsFemale,
             as_female,
+            shareLevel: rawShareLevel,
+            share_level,
+            hiddenForRoom: rawHiddenForRoom,
+            hidden_for_room,
         } = req.body || {};
 
         const lastPeriodDate = rawLastPeriodDate ?? last_period_date;
         const cycleLength = rawCycleLength ?? cycle_length ?? 28;
         const periodDuration = rawPeriodDuration ?? period_duration ?? 5;
         const asFemale = rawAsFemale ?? as_female;
+        const shareLevel = ['gentle', 'detailed', 'private'].includes(rawShareLevel ?? share_level)
+            ? (rawShareLevel ?? share_level)
+            : null;
+        const hiddenForRoom = (rawHiddenForRoom ?? hidden_for_room);
 
         if (!lastPeriodDate || isNaN(Date.parse(lastPeriodDate))) {
             return res.status(400).json({ error: 'Ngày bắt đầu chu kỳ không hợp lệ' });
@@ -791,11 +827,12 @@ async function updatePeriodSettings(req, res) {
 
         const cLen = Math.min(Math.max(parseInt(cycleLength, 10) || 28, 20), 45);
         const pDur = Math.min(Math.max(parseInt(periodDuration, 10) || 5, 2), 10);
-        const targetFemaleId = (asFemale === true || asFemale === 'true') ? userId : (assignedFemaleId || null);
+        const targetFemaleId = (asFemale === true || asFemale === 'true') ? userId : (assignedFemaleId || userId);
+        const parsedStartYmd = new Date(lastPeriodDate).toISOString().split('T')[0];
 
         const result = await pool.query(
-            `INSERT INTO couple_period_settings (couple_room_id, last_period_date, cycle_length, period_duration, notes, female_user_id, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, NOW())
+            `INSERT INTO couple_period_settings (couple_room_id, last_period_date, cycle_length, period_duration, notes, female_user_id, share_level, hidden_for_room, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, 'gentle'), COALESCE($8, FALSE), NOW())
              ON CONFLICT (couple_room_id)
              DO UPDATE SET
                 last_period_date = EXCLUDED.last_period_date,
@@ -803,12 +840,37 @@ async function updatePeriodSettings(req, res) {
                 period_duration = EXCLUDED.period_duration,
                 notes = EXCLUDED.notes,
                 female_user_id = COALESCE(EXCLUDED.female_user_id, couple_period_settings.female_user_id),
+                share_level = COALESCE($7, couple_period_settings.share_level),
+                hidden_for_room = COALESCE($8, couple_period_settings.hidden_for_room),
                 updated_at = NOW()
-             RETURNING last_period_date, cycle_length, period_duration, notes, female_user_id, updated_at`,
-            [coupleRoomId, lastPeriodDate, cLen, pDur, notes || null, targetFemaleId]
+             RETURNING last_period_date, cycle_length, period_duration, notes, female_user_id, share_level, hidden_for_room, updated_at`,
+            [
+                coupleRoomId,
+                parsedStartYmd,
+                cLen,
+                pDur,
+                notes || null,
+                targetFemaleId,
+                shareLevel,
+                typeof hiddenForRoom === 'boolean' ? hiddenForRoom : null,
+            ]
         );
 
+        // Auto-seed corresponding cycle row in couple_period_cycles so "Đánh dấu hết kỳ" NEVER returns 404!
+        try {
+            await ensurePeriodTables(pool);
+            await pool.query(
+                `INSERT INTO couple_period_cycles (couple_room_id, start_date, period_duration, created_by, updated_at)
+                 VALUES ($1, $2, $3, $4, NOW())
+                 ON CONFLICT (couple_room_id, start_date) DO NOTHING`,
+                [coupleRoomId, parsedStartYmd, pDur, userId]
+            );
+        } catch (seedErr) {
+            logger.warn('[Period] Seed cycle row warning:', seedErr.message);
+        }
+
         const row = result.rows[0];
+        const cycleStats = await computeCycleStats(pool, coupleRoomId, row.cycle_length, row.period_duration);
         const statusData = calculatePeriodStatus(
             row.last_period_date,
             row.cycle_length,
@@ -820,8 +882,13 @@ async function updatePeriodSettings(req, res) {
 
         const payload = {
             ...statusData,
+            advice: isCurrentUserFemale ? (statusData.adviceForSelf || statusData.advice) : (statusData.adviceForPartner || statusData.advice),
+            cycleStats,
             notes: row.notes || '',
             femaleUserId,
+            isCurrentUserFemale,
+            shareLevel: row.share_level || 'gentle',
+            hiddenForRoom: Boolean(row.hidden_for_room),
             updatedAt: row.updated_at,
             updatedBy: userId,
         };
@@ -890,8 +957,8 @@ async function sendPeriodSOS(req, res) {
             logger.warn('Socket emit failed for period:sos:', wsErr);
         }
 
-        // Push notification fallback
-        if (partner && partner.fcm_token) {
+        // Push notification fallback ONLY when partner is offline (eliminates duplicate socket + FCM SOS dialogs!)
+        if (partner && partner.fcm_token && !isUserOnline(partner.id)) {
             try {
                 await sendPushNotification({
                     token: partner.fcm_token,
@@ -1066,9 +1133,27 @@ async function getDailyLogs(req, res) {
     try {
         const pool = getPool();
         const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
+        const currentUserId = req.dbUser?.id || req.user?.id;
         if (!coupleRoomId) {
             return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
         }
+
+        // Check share_level privacy settings for partner viewing
+        let shareLevel = 'gentle';
+        let isOwner = true;
+        try {
+            const setRes = await pool.query(
+                'SELECT female_user_id, share_level FROM couple_period_settings WHERE couple_room_id = $1 LIMIT 1',
+                [coupleRoomId]
+            );
+            if (setRes.rows.length) {
+                shareLevel = setRes.rows[0].share_level || 'gentle';
+                const fId = setRes.rows[0].female_user_id;
+                if (fId && currentUserId && fId !== currentUserId) {
+                    isOwner = false;
+                }
+            }
+        } catch (_) {}
 
         const { month, startDate, endDate } = req.query;
         let query = `
@@ -1092,9 +1177,46 @@ async function getDailyLogs(req, res) {
         query += ` ORDER BY log_date ASC`;
 
         const result = await pool.query(query, params);
+        const normalizedLogs = result.rows.map((r) => {
+            const parsedTemp = r.temperature !== null && r.temperature !== undefined
+                ? parseFloat(r.temperature)
+                : null;
+            const base = {
+                ...r,
+                temperature: Number.isFinite(parsedTemp) ? parsedTemp : null,
+            };
+            if (!isOwner && shareLevel === 'private') {
+                return {
+                    ...base,
+                    flow_level: 0,
+                    pain_level: 0,
+                    moods: [],
+                    symptoms: [],
+                    cervical_mucus: null,
+                    temperature: null,
+                    lh_test: null,
+                    intimacy: null,
+                    contraceptive: null,
+                    notes: '',
+                };
+            }
+            if (!isOwner && shareLevel === 'gentle') {
+                return {
+                    ...base,
+                    cervical_mucus: null,
+                    temperature: null,
+                    lh_test: null,
+                    intimacy: null,
+                    contraceptive: null,
+                    notes: '',
+                };
+            }
+            return base;
+        });
+
         return res.json({
             success: true,
-            logs: result.rows,
+            logs: normalizedLogs,
         });
     } catch (err) {
         logger.error('Error in getDailyLogs:', err);
@@ -1147,7 +1269,26 @@ async function upsertDailyLog(req, res) {
         const parsedDate = new Date(logDate).toISOString().split('T')[0];
         const flow = Math.min(Math.max(parseInt(flowLevel, 10) || 0, 0), 4);
         const pain = Math.min(Math.max(parseInt(painLevel, 10) || 0, 0), 4);
-        const temp = temperature ? parseFloat(temperature) : null;
+        const tempRaw = temperature !== null && temperature !== undefined && temperature !== ''
+            ? parseFloat(temperature)
+            : NaN;
+        const temp = Number.isFinite(tempRaw) && tempRaw >= 35.0 && tempRaw <= 41.0 ? tempRaw : null;
+
+        // Normalize intimacy & contraceptive so BOTH enum strings ('unprotected'/'protected'/'emergency_pill_72h')
+        // and legacy booleans persist cleanly and feed clinical alerts accurately!
+        let normalizedIntimacy = null;
+        if (typeof intimacy === 'string' && intimacy.trim().length > 0 && intimacy !== 'none' && intimacy !== 'false') {
+            normalizedIntimacy = intimacy.trim().slice(0, 20);
+        } else if (intimacy === true) {
+            normalizedIntimacy = contraceptive ? 'protected' : 'unprotected';
+        }
+
+        let normalizedContraceptive = null;
+        if (typeof contraceptive === 'string' && contraceptive.trim().length > 0 && contraceptive !== 'none' && contraceptive !== 'false') {
+            normalizedContraceptive = contraceptive.trim().slice(0, 50);
+        } else if (contraceptive === true) {
+            normalizedContraceptive = 'protected';
+        }
 
         await ensurePeriodTables(pool);
 
@@ -1180,14 +1321,20 @@ async function upsertDailyLog(req, res) {
                 cervicalMucus || null,
                 temp,
                 lhTest || null,
-                intimacy || null,
-                contraceptive || null,
+                normalizedIntimacy,
+                normalizedContraceptive,
                 notes || '',
                 userId,
             ]
         );
 
-        const savedLog = result.rows[0];
+        const rawSavedLog = result.rows[0];
+        const savedLog = {
+            ...rawSavedLog,
+            temperature: rawSavedLog.temperature !== null && rawSavedLog.temperature !== undefined
+                ? parseFloat(rawSavedLog.temperature)
+                : null,
+        };
 
         // Intelligent Flo-style auto-sync: When bleeding (flow_level > 0) is logged, link to cycle history
         if (flow > 0) {

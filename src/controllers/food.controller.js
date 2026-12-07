@@ -1,7 +1,9 @@
 const { query, transaction } = require('../config/database');
 const { v4: uuidv4 } = require('uuid');
 const { randomInt } = require('crypto');
-const { getIO } = require('../socket/socket.handler');
+const { getIO, isUserOnline } = require('../socket/socket.handler');
+const { sendPushNotification } = require('../config/firebase');
+const logger = require('../config/logger');
 
 // GET /api/food?page=1&limit=50&category=...&favorite=...
 async function list(req, res, next) {
@@ -61,11 +63,11 @@ async function create(req, res, next) {
     try {
         const { id: roomId } = req.coupleRoom;
         const userId = req.dbUser.id;
-        const { name, emoji, location, category, notes, is_favorite } = req.body;
+        const { name, emoji, location, category, notes, is_favorite, budget_tier, craving_tags } = req.body;
 
         const result = await query(
-            `INSERT INTO food_items (id, couple_room_id, added_by, name, emoji, location, category, notes, is_favorite, eat_count)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            `INSERT INTO food_items (id, couple_room_id, added_by, name, emoji, location, category, notes, is_favorite, eat_count, budget_tier, craving_tags)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
              RETURNING *`,
             [
                 uuidv4(),
@@ -78,6 +80,8 @@ async function create(req, res, next) {
                 notes?.trim() || null,
                 Boolean(is_favorite),
                 0,
+                budget_tier || null,
+                JSON.stringify(Array.isArray(craving_tags) ? craving_tags.slice(0, 8) : []),
             ]
         );
 
@@ -219,25 +223,45 @@ async function remove(req, res, next) {
     }
 }
 
-// PATCH /api/food/:id
+// PATCH /api/food/:id (explicit key presence allows clearing location/notes!)
 async function update(req, res, next) {
     try {
         const { id } = req.params;
         const { id: roomId } = req.coupleRoom;
         const userId = req.dbUser.id;
-        const { name, emoji, location, category, notes, is_favorite } = req.body;
+        const body = req.body || {};
+        const hasName = Object.prototype.hasOwnProperty.call(body, 'name');
+        const hasEmoji = Object.prototype.hasOwnProperty.call(body, 'emoji') && typeof body.emoji === 'string' && body.emoji.trim().length > 0;
+        const hasLocation = Object.prototype.hasOwnProperty.call(body, 'location');
+        const hasCategory = Object.prototype.hasOwnProperty.call(body, 'category');
+        const hasNotes = Object.prototype.hasOwnProperty.call(body, 'notes');
+        const hasFavorite = Object.prototype.hasOwnProperty.call(body, 'is_favorite');
+        const hasBudget = Object.prototype.hasOwnProperty.call(body, 'budget_tier');
+        const hasTags = Object.prototype.hasOwnProperty.call(body, 'craving_tags');
 
         const result = await query(
             `UPDATE food_items
-             SET name = COALESCE($3, name),
-                 emoji = COALESCE($4, emoji),
-                 location = COALESCE($5, location),
-                 category = COALESCE($6, category),
-                 notes = COALESCE($7, notes),
-                 is_favorite = COALESCE($8, is_favorite)
+             SET name         = CASE WHEN $3 THEN $4 ELSE name END,
+                 emoji        = CASE WHEN $5 THEN $6 ELSE emoji END,
+                 location     = CASE WHEN $7 THEN $8 ELSE location END,
+                 category     = CASE WHEN $9 THEN $10 ELSE category END,
+                 notes        = CASE WHEN $11 THEN $12 ELSE notes END,
+                 is_favorite  = CASE WHEN $13 THEN $14::boolean ELSE is_favorite END,
+                 budget_tier  = CASE WHEN $15 THEN $16 ELSE budget_tier END,
+                 craving_tags = CASE WHEN $17 THEN $18::jsonb ELSE craving_tags END
              WHERE id = $1 AND couple_room_id = $2 AND is_deleted = FALSE
              RETURNING *`,
-            [id, roomId, name, emoji, location, category, notes, is_favorite]
+            [
+                id, roomId,
+                hasName, hasName ? String(body.name || '').trim() : null,
+                hasEmoji, hasEmoji ? body.emoji.trim() : null,
+                hasLocation, hasLocation ? (typeof body.location === 'string' && body.location.trim() ? body.location.trim() : null) : null,
+                hasCategory, hasCategory ? (body.category || 'Món chính') : null,
+                hasNotes, hasNotes ? (typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null) : null,
+                hasFavorite, hasFavorite ? Boolean(body.is_favorite) : null,
+                hasBudget, hasBudget ? (body.budget_tier || null) : null,
+                hasTags, hasTags ? JSON.stringify(Array.isArray(body.craving_tags) ? body.craving_tags.slice(0, 8) : []) : null,
+            ]
         );
 
         if (!result.rows.length) {
@@ -481,6 +505,209 @@ async function spin(req, res, next) {
     }
 }
 
+// POST /api/food/:id/eat – ALWAYS records a confirmed meal + increments eat_count inside a transaction!
+async function recordMealEaten(req, res, next) {
+    try {
+        const { id } = req.params;
+        const { id: roomId } = req.coupleRoom;
+        const userId = req.dbUser.id;
+        const rating = req.body?.rating != null ? Math.min(5, Math.max(1, parseInt(req.body.rating, 10) || 5)) : null;
+        const reviewNote = typeof req.body?.review_note === 'string' && req.body.review_note.trim()
+            ? req.body.review_note.trim().slice(0, 500)
+            : null;
+
+        const txOut = await transaction(async (client) => {
+            const up = await client.query(
+                `UPDATE food_items
+                 SET is_eaten = TRUE,
+                     last_eaten_at = NOW(),
+                     eat_count = COALESCE(eat_count, 0) + 1
+                 WHERE id = $1 AND couple_room_id = $2 AND is_deleted = FALSE
+                 RETURNING *`,
+                [id, roomId]
+            );
+            if (!up.rows.length) return null;
+            const item = up.rows[0];
+            const hist = await client.query(
+                `INSERT INTO food_history (id, couple_room_id, food_id, food_name, food_emoji, eaten_by, eaten_at, notes, rating, review_note)
+                 VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9)
+                 RETURNING *`,
+                [uuidv4(), roomId, id, item.name, item.emoji, userId, reviewNote || item.notes, rating, reviewNote]
+            );
+            return { item, historyEntry: hist.rows[0] };
+        });
+
+        if (!txOut) {
+            return res.status(404).json({ error: 'Food item not found' });
+        }
+
+        const io = getIO();
+        if (io) {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('food:sync', {
+                action: 'eaten',
+                item: txOut.item,
+                historyEntry: txOut.historyEntry,
+            });
+        }
+
+        res.json({ ...txOut.item, history_entry: txOut.historyEntry });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// GET /api/food/propose – retrieve active pending meal proposal for the room
+async function getPendingProposal(req, res, next) {
+    try {
+        const { id: roomId } = req.coupleRoom;
+        const r = await query('SELECT pending_food_proposal FROM couple_rooms WHERE id = $1', [roomId]);
+        const proposal = r.rows[0]?.pending_food_proposal || null;
+        // Auto-expire proposals older than 6 hours
+        if (proposal?.proposedAt && (Date.now() - Date.parse(proposal.proposedAt)) > 6 * 3600 * 1000) {
+            await query('UPDATE couple_rooms SET pending_food_proposal = NULL WHERE id = $1', [roomId]);
+            return res.json({ proposal: null });
+        }
+        res.json({ proposal });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// POST /api/food/propose – persist meal invitation + broadcast socket + offline FCM
+async function proposeMeal(req, res, next) {
+    try {
+        const { id: roomId } = req.coupleRoom;
+        const userId = req.dbUser.id;
+        const senderName = req.dbUser.display_name || 'Người ấy';
+        const { foodName, emoji, category, location, foodId } = req.body;
+
+        const proposal = {
+            id: uuidv4(),
+            senderId: userId,
+            senderName,
+            foodId: foodId || null,
+            foodName: String(foodName || 'Món ngon').trim(),
+            emoji: emoji || '🍜',
+            category: category || '',
+            location: location || '',
+            status: 'pending',
+            proposedAt: new Date().toISOString(),
+        };
+
+        await query('UPDATE couple_rooms SET pending_food_proposal = $2::jsonb WHERE id = $1', [
+            roomId,
+            JSON.stringify(proposal),
+        ]);
+
+        const io = getIO();
+        if (io) {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('food:proposed', proposal);
+        }
+
+        try {
+            const partnerRes = await query(
+                `SELECT u.id, u.fcm_token FROM users u
+                 JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+                 WHERE cr.id = $1 AND u.id != $2 AND cr.status = 'active' LIMIT 1`,
+                [roomId, userId]
+            );
+            const partner = partnerRes.rows[0];
+            if (partner?.fcm_token && !isUserOnline(partner.id)) {
+                await sendPushNotification({
+                    token: partner.fcm_token,
+                    title: `${proposal.emoji} Kèo ăn uống từ ${senderName}!`,
+                    body: `${senderName} rủ bạn đi ăn ${proposal.foodName}. Vào duyệt liền nhé 💕`,
+                    data: {
+                        type: 'FOOD_PROPOSE',
+                        foodName: proposal.foodName,
+                        emoji: proposal.emoji,
+                        category: proposal.category,
+                        location: proposal.location,
+                        senderName,
+                    },
+                });
+            }
+        } catch (fcmErr) {
+            logger.warn(`[Food] propose FCM error: ${fcmErr.message}`);
+        }
+
+        res.status(201).json({ success: true, proposal });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// POST /api/food/propose/respond – accept/decline pending proposal + notify proposer (socket + FCM!)
+async function respondProposal(req, res, next) {
+    try {
+        const { id: roomId } = req.coupleRoom;
+        const userId = req.dbUser.id;
+        const responderName = req.dbUser.display_name || 'Người ấy';
+        const accepted = Boolean(req.body.accepted);
+
+        const r = await query('SELECT pending_food_proposal FROM couple_rooms WHERE id = $1', [roomId]);
+        const current = r.rows[0]?.pending_food_proposal || null;
+
+        const nextProposal = current
+            ? {
+                ...current,
+                status: accepted ? 'accepted' : 'declined',
+                responderId: userId,
+                responderName,
+                respondedAt: new Date().toISOString(),
+            }
+            : null;
+
+        await query('UPDATE couple_rooms SET pending_food_proposal = $2::jsonb WHERE id = $1', [
+            roomId,
+            accepted && nextProposal ? JSON.stringify(nextProposal) : null,
+        ]);
+
+        const payload = {
+            responderId: userId,
+            responderName,
+            foodName: current?.foodName || req.body.foodName || 'Món ăn',
+            emoji: current?.emoji || req.body.emoji || '🍜',
+            location: current?.location || '',
+            accepted,
+            respondedAt: new Date().toISOString(),
+        };
+
+        const io = getIO();
+        if (io) {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('food:responded', payload);
+        }
+
+        try {
+            const partnerRes = await query(
+                `SELECT u.id, u.fcm_token FROM users u
+                 JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+                 WHERE cr.id = $1 AND u.id != $2 AND cr.status = 'active' LIMIT 1`,
+                [roomId, userId]
+            );
+            const partner = partnerRes.rows[0];
+            if (partner?.fcm_token && !isUserOnline(partner.id)) {
+                await sendPushNotification({
+                    token: partner.fcm_token,
+                    title: accepted
+                        ? `🎉 ${responderName} chốt kèo ${payload.foodName}!`
+                        : `🙈 ${responderName} muốn đổi món khác`,
+                    body: accepted
+                        ? `Chuẩn bị đi ăn ${payload.foodName} thôi nào 💕`
+                        : `Vào LOVE+ rút lại lá bài món mới nha ✨`,
+                    data: { type: 'FOOD_PROPOSE', foodName: payload.foodName, accepted: String(accepted) },
+                });
+            }
+        } catch (fcmErr) {
+            logger.warn(`[Food] respond FCM error: ${fcmErr.message}`);
+        }
+
+        res.json({ success: true, proposal: accepted ? nextProposal : null, response: payload });
+    } catch (err) {
+        next(err);
+    }
+}
+
 // Backward-compatible markEaten
 async function markEaten(req, res, next) {
     return toggleEaten(req, res, next);
@@ -494,7 +721,11 @@ module.exports = {
     spin,
     update,
     markEaten,
+    recordMealEaten,
     toggleEaten,
     toggleFavorite,
     getHistory,
+    getPendingProposal,
+    proposeMeal,
+    respondProposal,
 };

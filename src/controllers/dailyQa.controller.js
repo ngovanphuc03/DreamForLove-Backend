@@ -45,7 +45,53 @@ const ROMANTIC_QUESTIONS = [
     'Cảm giác khi được tựa đầu vào vai người ấy giống như điều gì?',
     'Bạn trân trọng điều gì nhất ở cách người ấy đối xử với bạn mỗi ngày?',
     'Nếu được viết một bức thư gửi cho hai đứa ở 10 năm sau, bạn muốn viết gì?',
-    'Bao nhiêu cái ôm và nụ hôn mỗi ngày là đủ với bạn? Hay là không bao giờ đủ?'
+    'Bao nhiêu cái ôm và nụ hôn mỗi ngày là đủ với bạn? Hay là không bao giờ đủ?',
+    'Giữa hai đứa mình, ai là người hay dỗi hơn và ai luôn xuống nước làm hòa trước?',
+    'Món trà sữa hay đồ ăn vặt nào chỉ cần mua tới là người ấy hết mệt ngay lập tức?',
+    'Nếu đổi vai cho nhau sống 1 ngày, điều đầu tiên bạn muốn làm trong cơ thể người ấy là gì?',
+    'Bức ảnh chung nào của hai đứa mà bạn hay mở ra ngắm lén nhất?',
+    'Khoảnh khắc nào khiến bạn thấy người ấy "ngầu" hoặc "đáng yêu xỉu" bất ngờ?',
+    'Nếu hai đứa cùng mở một quán cà phê nhỏ, bạn muốn đặt tên quán là gì?',
+    'Kỷ niệm đi chơi nào dù hơi "bất ổn" nhưng nhắc lại vẫn cười muốn xỉu?',
+    'Điều nhỏ xíu nào người ấy làm cho bạn nhưng khiến bạn nhớ mãi tới tận bây giờ?',
+    'Nếu được chọn 1 loài thú cưng giống tính cách người ấy nhất, bạn chọn con gì?',
+    'Một thói quen buổi tối mà bạn mong hai đứa sẽ làm cùng nhau mỗi ngày?',
+    'Giữa đi biển đón bình minh và lên Đà Lạt săn mây, bạn muốn kéo người ấy đi đâu trước?',
+    'Khi xa nhau vài ngày, điều gì của người ấy làm bạn thấy nhớ cồn cào nhất?',
+    'Bạn thích được người ấy khen câu nào nhất mà ngại không dám nói ra?',
+    'Nếu hai đứa lạc trên hoang đảo và chỉ mang 3 thứ (ngoài nhau), bạn mang gì?',
+    'Lần đầu tiên hai đứa nắm tay nhau, trong đầu bạn lúc đó đang nghĩ gì?',
+    'Có món ăn nào người ấy mê tít mà bạn ăn cùng dần dần cũng nghiện luôn không?',
+    'Một câu nói quen miệng của người ấy mà giờ bạn cũng bị lây theo?',
+    'Nếu được quay một vlog 1 ngày hẹn hò hoàn hảo, lịch trình từ sáng tới tối sẽ ra sao?',
+    'Điều gì khiến bạn cảm thấy cực kỳ an toàn khi ở bên cạnh người ấy?',
+    'Màu sắc nào bạn thấy hợp với người ấy nhất — giống như "màu đại diện" của họ vậy?',
+    'Khi nào bạn cảm thấy tự hào nhất khi giới thiệu người ấy với bạn bè?',
+    'Một điều ước nhỏ cho tụi mình trong tháng tới là gì?',
+    'Nếu người ấy bỗng biến thành bé mèo nhỏ 1 ngày, bạn sẽ cưng chiều như thế nào?',
+    'Một bài học đẹp nhất mà tình yêu này đã dạy cho bạn?',
+    'Trong mắt bạn, nụ cười của người ấy đẹp nhất vào lúc nào?',
+    'Bạn thích kiểu hẹn hò bất ngờ hay hai đứa cùng nhau lên kế hoạch tỉ mỉ?',
+    'Có địa điểm nào hai đứa từng đi qua và bạn muốn quay lại chụp đúng tấm ảnh ngày xưa không?',
+    'Nếu tặng người ấy một giải thưởng Oscar năm nay, bạn sẽ trao giải gì?',
+    'Điều gì khiến bạn muốn ôm chặt người ấy thật lâu ngay lúc này?',
+    'Khi hai đứa im lặng ngồi cạnh nhau không nói gì, bạn thường nghĩ đến điều gì?',
+    'Món quà handmade hoặc kỷ vật nào từ người ấy bạn giữ kỹ nhất?',
+    'Nếu hai đứa có một mật khẩu bí mật chỉ 2 người biết, bạn chọn từ gì?',
+    'Ai là người ngủ nướng hơn và ai là người hay thức khuya nhắn tin hơn?',
+    'Một lời cảm ơn chân thành hôm nay bạn muốn nói với người ấy?',
+    'Bạn mong kỷ niệm 1 năm / lần tới hai đứa sẽ làm điều gì thật đặc biệt?',
+    'Nếu phải mô tả chuyện tình tụi mình bằng tên một bộ phim, bạn đặt tên là gì?',
+    'Hành động tinh tế nào của người ấy làm bạn "đổ đứ đừ" thêm lần nữa?',
+    'Một nơi bình yên bạn luôn muốn dẫn người ấy tới mỗi khi cả hai áp lực?',
+    'Điều gì ở bản thân mà bạn thấy chỉ có người ấy mới hiểu và chiều được?',
+    'Nếu bây giờ có vé đi bất cứ đâu miễn phí cuối tuần này, bạn muốn đi đâu cùng người ấy?',
+    'Một điều cực kỳ dễ thương mà bạn muốn hai đứa cùng học hoặc thử cùng nhau?',
+    'Giây phút nào trong ngày bạn mong nhận được tin nhắn từ người ấy nhất?',
+    'Nếu ghép 2 cái tên tụi mình thành 1 biệt danh đội siêu cute, nó sẽ là gì?',
+    'Khi nào bạn nhận ra người ấy không chỉ là người yêu mà còn là tri kỷ của mình?',
+    'Có lời chúc ngọt ngào nào bạn muốn gửi cho "tụi mình" của tuần mới không?',
+    'Một hành động nhỏ bạn muốn hứa sẽ làm nhiều hơn cho người ấy từ hôm nay?'
 ];
 
 function getVietnamDateString() {
@@ -120,6 +166,7 @@ async function getTodayQa(req, res, next) {
             partner_answered: partnerAnswered,
             partner_answer: isUnlocked ? (partnerAnswerRaw || null) : null,
             partner_answered_at: isUnlocked ? (partnerAnsweredAtRaw || null) : null,
+            reactions: Array.isArray(row.reactions) ? row.reactions : [],
         });
     } catch (err) {
         next(err);
@@ -294,10 +341,93 @@ async function getQaHistory(req, res, next) {
                 partner_answered: true,
                 partner_answer: isUserA ? row.user_b_answer : row.user_a_answer,
                 partner_answered_at: isUserA ? row.user_b_answered_at : row.user_a_answered_at,
+                reactions: Array.isArray(row.reactions) ? row.reactions : [],
             };
         });
 
-        res.json({ entries });
+        // Return BOTH `entries` and `history` keys so all clients parse cleanly!
+        res.json({ entries, history: entries });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// ── POST /api/couple/daily-qa/remind ──────────────────────────
+async function remindPartner(req, res, next) {
+    try {
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+        const senderName = req.dbUser.display_name || 'Người ấy';
+        const partnerId = (userId === req.coupleRoom.user_a_id)
+            ? req.coupleRoom.user_b_id
+            : req.coupleRoom.user_a_id;
+
+        const io = getIO();
+        if (io && partnerId) {
+            io.to(`user:${partnerId}`).emit('daily_qa:partner_answered', {
+                qa_date: getVietnamDateString(),
+                partner_name: senderName,
+                is_reminder: true,
+            });
+        }
+
+        if (partnerId) {
+            const partnerRes = await query('SELECT fcm_token FROM users WHERE id = $1', [partnerId]);
+            if (partnerRes.rows[0]?.fcm_token) {
+                await sendPushNotification({
+                    token: partnerRes.rows[0].fcm_token,
+                    title: `💌 ${senderName} đang chờ bạn mở khóa Hỏi Đáp!`,
+                    body: 'Vào trả lời câu hỏi hôm nay để xem bí mật của nhau nhé ✨',
+                    data: { type: 'DAILY_QA_PARTNER_ANSWERED' },
+                });
+            }
+        }
+        res.json({ success: true });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// ── POST /api/couple/daily-qa/:id/react ───────────────────────
+async function reactToQa(req, res, next) {
+    try {
+        const { id } = req.params;
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+        const displayName = req.dbUser.display_name || 'Người ấy';
+        const emoji = String(req.body.emoji || '').trim().slice(0, 12);
+
+        const cur = await query(
+            'SELECT id, reactions FROM daily_couple_qa WHERE id = $1 AND couple_room_id = $2',
+            [id, roomId]
+        );
+        if (!cur.rows.length) {
+            return res.status(404).json({ error: 'Q&A entry not found' });
+        }
+
+        const existing = Array.isArray(cur.rows[0].reactions) ? cur.rows[0].reactions : [];
+        const filtered = existing.filter((r) => r && r.userId !== userId);
+        const nextReactions = [
+            ...filtered,
+            { userId, displayName, emoji, createdAt: new Date().toISOString() },
+        ];
+
+        await query(
+            'UPDATE daily_couple_qa SET reactions = $2::jsonb, updated_at = NOW() WHERE id = $1',
+            [id, JSON.stringify(nextReactions)]
+        );
+
+        const io = getIO();
+        if (io) {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('daily_qa:reaction', {
+                id,
+                reactions: nextReactions,
+                actorName: displayName,
+                emoji,
+            });
+        }
+
+        res.json({ success: true, id, reactions: nextReactions });
     } catch (err) {
         next(err);
     }
@@ -307,4 +437,6 @@ module.exports = {
     getTodayQa,
     getQaHistory,
     submitAnswer,
+    remindPartner,
+    reactToQa,
 };

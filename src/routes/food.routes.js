@@ -49,14 +49,37 @@ router.post(
     '/',
     [
         body('name').notEmpty().isString().trim().isLength({ max: 100 }),
-        body('emoji').optional().isString().isLength({ max: 10 }),
-        body('location').optional().isString().trim().isLength({ max: 255 }),
-        body('category').optional().isString().trim().isLength({ max: 50 }),
-        body('notes').optional().isString().trim().isLength({ max: 500 }),
+        body('emoji').optional({ nullable: true }).isString().isLength({ max: 10 }),
+        body('location').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
+        body('category').optional({ nullable: true }).isString().trim().isLength({ max: 50 }),
+        body('notes').optional({ nullable: true }).isString().trim().isLength({ max: 500 }),
+        body('budget_tier').optional({ nullable: true }).isString().trim().isLength({ max: 16 }),
+        body('craving_tags').optional({ nullable: true }).isArray(),
         body('is_favorite').optional().isBoolean(),
     ],
     validateRequest,
     foodCtrl.create
+);
+
+// GET / POST persistent couple meal proposal (survives offline & tab switches!)
+router.get('/propose', foodCtrl.getPendingProposal);
+router.post(
+    '/propose',
+    [
+        body('foodName').notEmpty().isString().trim().isLength({ max: 120 }),
+        body('emoji').optional({ nullable: true }).isString().isLength({ max: 12 }),
+        body('category').optional({ nullable: true }).isString().isLength({ max: 60 }),
+        body('location').optional({ nullable: true }).isString().isLength({ max: 255 }),
+        body('foodId').optional({ nullable: true }).isString(),
+    ],
+    validateRequest,
+    foodCtrl.proposeMeal
+);
+router.post(
+    '/propose/respond',
+    [body('accepted').isBoolean()],
+    validateRequest,
+    foodCtrl.respondProposal
 );
 
 // POST /api/food/pack – batch import mood food pack
@@ -78,20 +101,34 @@ router.post(
 // DELETE /api/food/:id – remove food item
 router.delete('/:id', [param('id').isUUID()], validateRequest, foodCtrl.remove);
 
-// PATCH /api/food/:id - update food item
+// PATCH /api/food/:id - update food item (nullable so users can clear location/notes!)
 router.patch(
     '/:id',
     [
         param('id').isUUID(),
         body('name').optional().isString().trim().isLength({ max: 100 }),
-        body('emoji').optional().isString().isLength({ max: 10 }),
-        body('location').optional().isString().trim().isLength({ max: 255 }),
-        body('category').optional().isString().trim().isLength({ max: 50 }),
-        body('notes').optional().isString().trim().isLength({ max: 500 }),
+        body('emoji').optional({ nullable: true }).isString().isLength({ max: 10 }),
+        body('location').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
+        body('category').optional({ nullable: true }).isString().trim().isLength({ max: 50 }),
+        body('notes').optional({ nullable: true }).isString().trim().isLength({ max: 500 }),
+        body('budget_tier').optional({ nullable: true }).isString().trim().isLength({ max: 16 }),
+        body('craving_tags').optional({ nullable: true }).isArray(),
         body('is_favorite').optional().isBoolean(),
     ],
     validateRequest,
     foodCtrl.update
+);
+
+// POST /api/food/:id/eat – log a confirmed meal (ALWAYS increments eat_count + history!)
+router.post(
+    '/:id/eat',
+    [
+        param('id').isUUID(),
+        body('rating').optional({ nullable: true }).isInt({ min: 1, max: 5 }),
+        body('review_note').optional({ nullable: true }).isString().trim().isLength({ max: 500 }),
+    ],
+    validateRequest,
+    foodCtrl.recordMealEaten
 );
 
 // PATCH /api/food/:id/toggle-eaten - toggle eaten/crave again

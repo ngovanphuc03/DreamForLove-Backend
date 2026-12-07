@@ -16,6 +16,8 @@ function generateCode6() {
 
 // ── Default milestones per couple room ────────────────────────
 const DEFAULT_MILESTONES = [
+    { days: 30, label: '1 Tháng', emoji: '🌱' },
+    { days: 50, label: '50 Ngày', emoji: '🎀' },
     { days: 100, label: '100 Ngày', emoji: '🌸' },
     { days: 200, label: '200 Ngày', emoji: '🌺' },
     { days: 365, label: '1 Năm', emoji: '💍' },
@@ -63,10 +65,10 @@ async function getMyRoom(req, res, next) {
         const uRow = userResult.rows[0];
         const userId = uRow.id;
 
-        // Get the couple room
+        // Get the couple room (inclusive day count matching mobile: day 1 == 1 ngày)
         const roomResult = await query(
             `SELECT cr.*,
-              ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - cr.start_date) AS days_together
+              GREATEST(0, ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - cr.start_date) + 1) AS days_together
        FROM couple_rooms cr
        WHERE (cr.user_a_id = $1 OR cr.user_b_id = $1)
          AND cr.status = 'active'
@@ -154,6 +156,8 @@ async function getMyRoom(req, res, next) {
                 secret_love_note: room.secret_love_note || null,
                 secret_love_note_updated_at: room.secret_love_note_updated_at || null,
                 secret_love_note_author_id: room.secret_love_note_author_id || null,
+                love_coins: room.love_coins ?? 50,
+                pending_food_proposal: room.pending_food_proposal || null,
                 is_active: room.status === 'active',
                 is_premium: room.is_premium || false,
             }
@@ -800,7 +804,7 @@ async function updateStartDate(req, res, next) {
              SET start_date = $2,
                  updated_at = NOW()
              WHERE id = $1 AND status = 'active'
-             RETURNING id, start_date, ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - start_date) AS days_together`,
+             RETURNING id, start_date, GREATEST(0, ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - start_date) + 1) AS days_together`,
             [roomId, start_date]
         );
 
@@ -919,6 +923,19 @@ async function updateSecretLoveNote(req, res, next) {
         const updated = result.rows[0];
         const authorName = req.dbUser.display_name || 'Người ấy';
 
+        // Persist non-empty note to love_letters archive so partner letters are never destroyed
+        if (sanitizedNote.length > 0) {
+            try {
+                await query(
+                    `INSERT INTO love_letters (id, couple_room_id, author_id, author_name, content)
+                     VALUES ($1, $2, $3, $4, $5)`,
+                    [uuidv4(), roomId, userId, authorName, sanitizedNote]
+                );
+            } catch (archErr) {
+                logger.warn(`[Couple] Love letter archive warning: ${archErr.message}`);
+            }
+        }
+
         const io = getIO();
         if (io) {
             io.to(`room:${roomId}`).emit('couple:secret-note-updated', {
@@ -968,10 +985,123 @@ async function updateSecretLoveNote(req, res, next) {
     }
 }
 
+// GET /api/couple/love-letters – archive of past secret love notes
+async function getLoveLetters(req, res, next) {
+    try {
+        const roomId = req.coupleRoom.id;
+        const result = await query(
+            `SELECT id, author_id, author_name, content, created_at
+             FROM love_letters
+             WHERE couple_room_id = $1
+             ORDER BY created_at DESC
+             LIMIT 40`,
+            [roomId]
+        );
+        res.json({ letters: result.rows });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// GET /api/couple/cheatsheet – "Gu Của Người Ấy" (both mine & partner's preferences)
+async function getCheatsheet(req, res, next) {
+    try {
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+        const result = await query(
+            `SELECT pc.*, u.display_name
+             FROM partner_cheatsheets pc
+             JOIN users u ON pc.user_id = u.id
+             WHERE pc.couple_room_id = $1`,
+            [roomId]
+        );
+        const mine = result.rows.find((r) => r.user_id === userId) || null;
+        const partner = result.rows.find((r) => r.user_id !== userId) || null;
+        res.json({ my_cheatsheet: mine, partner_cheatsheet: partner });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// PUT /api/couple/cheatsheet – save current user's preferences for partner to read
+async function updateCheatsheet(req, res, next) {
+    try {
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+        const b = req.body || {};
+        const pick = (k, max = 255) => (typeof b[k] === 'string' ? b[k].trim().slice(0, max) : '');
+
+        const result = await query(
+            `INSERT INTO partner_cheatsheets (
+                couple_room_id, user_id,
+                drink_name, drink_sugar, drink_ice, drink_topping, drink_notes,
+                food_dislikes, food_spice_level, food_allergies, favorite_dishes,
+                shoe_size, clothing_size, ring_size, style_notes,
+                lipstick_shade, favorite_scent, special_notes, updated_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW()
+             )
+             ON CONFLICT (couple_room_id, user_id) DO UPDATE SET
+                drink_name = EXCLUDED.drink_name,
+                drink_sugar = EXCLUDED.drink_sugar,
+                drink_ice = EXCLUDED.drink_ice,
+                drink_topping = EXCLUDED.drink_topping,
+                drink_notes = EXCLUDED.drink_notes,
+                food_dislikes = EXCLUDED.food_dislikes,
+                food_spice_level = EXCLUDED.food_spice_level,
+                food_allergies = EXCLUDED.food_allergies,
+                favorite_dishes = EXCLUDED.favorite_dishes,
+                shoe_size = EXCLUDED.shoe_size,
+                clothing_size = EXCLUDED.clothing_size,
+                ring_size = EXCLUDED.ring_size,
+                style_notes = EXCLUDED.style_notes,
+                lipstick_shade = EXCLUDED.lipstick_shade,
+                favorite_scent = EXCLUDED.favorite_scent,
+                special_notes = EXCLUDED.special_notes,
+                updated_at = NOW()
+             RETURNING *`,
+            [
+                roomId,
+                userId,
+                pick('drink_name', 255),
+                pick('drink_sugar', 50),
+                pick('drink_ice', 50),
+                pick('drink_topping', 255),
+                pick('drink_notes', 500),
+                pick('food_dislikes', 500),
+                pick('food_spice_level', 100),
+                pick('food_allergies', 500),
+                pick('favorite_dishes', 500),
+                pick('shoe_size', 50),
+                pick('clothing_size', 50),
+                pick('ring_size', 50),
+                pick('style_notes', 500),
+                pick('lipstick_shade', 255),
+                pick('favorite_scent', 255),
+                pick('special_notes', 1000),
+            ]
+        );
+
+        const saved = result.rows[0];
+        const io = getIO();
+        if (io) {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('couple:cheatsheet_updated', {
+                userId,
+                cheatsheet: saved,
+            });
+        }
+
+        res.json({ success: true, cheatsheet: saved });
+    } catch (err) {
+        next(err);
+    }
+}
+
 module.exports = {
     getMyRoom, generateCode, joinWithCode, disconnect, reconnect,
     getProgress,
     getMilestones, createMilestone, updateMilestone, deleteMilestone,
     sendHeartbeat, updateMemoryPhoto, updateStartDate, updateSecretLoveNote,
+    getLoveLetters, getCheatsheet, updateCheatsheet,
 };
 

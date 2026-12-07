@@ -12,24 +12,32 @@ async function list(req, res, next) {
         const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
         const offset = (page - 1) * limit;
+        const isDoneParam = req.query.is_done;
+
+        let where = 'WHERE tp.couple_room_id = $1 AND tp.is_deleted = FALSE';
+        const params = [roomId];
+        if (isDoneParam === 'true' || isDoneParam === 'false') {
+            params.push(isDoneParam === 'true');
+            where += ` AND tp.is_done = $${params.length}`;
+        }
 
         const countResult = await query(
-            'SELECT COUNT(*)::int AS total FROM trip_plans WHERE couple_room_id = $1 AND is_deleted = FALSE',
-            [roomId]
+            `SELECT COUNT(*)::int AS total FROM trip_plans tp ${where}`,
+            params
         );
         const total = countResult.rows[0].total;
 
+        const listParams = [...params, limit, offset];
         const result = await query(
             `SELECT tp.*, u.display_name AS added_by_name
              FROM trip_plans tp
              JOIN users u ON tp.added_by = u.id
-             WHERE tp.couple_room_id = $1
-               AND tp.is_deleted = FALSE
+             ${where}
              ORDER BY tp.is_done ASC,
                       tp.planned_date ASC NULLS LAST,
                       tp.created_at DESC
-             LIMIT $2 OFFSET $3`,
-            [roomId, limit, offset]
+             LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+            listParams
         );
 
         res.json({
@@ -50,28 +58,32 @@ async function create(req, res, next) {
     try {
         const roomId = req.coupleRoom.id;
         const userId = req.dbUser.id;
-        const { title, location, note, planned_date } = req.body;
+        const { title, location, note, planned_date, planned_time, trip_type } = req.body;
+        const senderName = req.dbUser.display_name || 'Người ấy';
 
         const result = await query(
-            `INSERT INTO trip_plans (id, couple_room_id, added_by, title, location, note, planned_date)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            `INSERT INTO trip_plans (id, couple_room_id, added_by, title, location, note, planned_date, planned_time, trip_type)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              RETURNING *`,
             [
                 uuidv4(),
                 roomId,
                 userId,
                 title,
-                location,
+                typeof location === 'string' ? location.trim() : '',
                 note || null,
                 planned_date || null,
+                planned_time || null,
+                trip_type === 'travel' ? 'travel' : 'date',
             ]
         );
 
+        const createdItem = { ...result.rows[0], added_by_name: senderName };
         const io = getIO();
         if (io) {
             io.to(`room:${roomId}`).except(`user:${userId}`).emit('trip:sync', {
                 action: 'create',
-                item: result.rows[0],
+                item: createdItem,
             });
         }
 
@@ -101,7 +113,7 @@ async function create(req, res, next) {
             logger.error(`[Trip] FCM push error: ${fcmErr.message}`);
         }
 
-        res.status(201).json(result.rows[0]);
+        res.status(201).json(createdItem);
     } catch (err) {
         next(err);
     }
@@ -113,20 +125,48 @@ async function update(req, res, next) {
         const { id } = req.params;
         const roomId = req.coupleRoom.id;
         const userId = req.dbUser.id;
-        const { title, location, note, planned_date, is_done } = req.body;
+        const body = req.body || {};
+        const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title');
+        const hasLocation = Object.prototype.hasOwnProperty.call(body, 'location');
+        const hasNote = Object.prototype.hasOwnProperty.call(body, 'note');
+        const hasPlannedDate = Object.prototype.hasOwnProperty.call(body, 'planned_date');
+        const hasPlannedTime = Object.prototype.hasOwnProperty.call(body, 'planned_time');
+        const hasTripType = Object.prototype.hasOwnProperty.call(body, 'trip_type');
+        const hasMemoryNote = Object.prototype.hasOwnProperty.call(body, 'memory_note');
+        const hasRating = Object.prototype.hasOwnProperty.call(body, 'rating');
+        const hasIsDone = Object.prototype.hasOwnProperty.call(body, 'is_done');
 
         const result = await query(
-            `UPDATE trip_plans
-             SET title = COALESCE($3, title),
-                 location = COALESCE($4, location),
-                 note = COALESCE($5, note),
-                 planned_date = COALESCE($6, planned_date),
-                 is_done = COALESCE($7, is_done)
-             WHERE id = $1
-               AND couple_room_id = $2
-               AND is_deleted = FALSE
-             RETURNING *`,
-            [id, roomId, title, location, note, planned_date, is_done]
+            `UPDATE trip_plans tp
+             SET title        = CASE WHEN $3 THEN $4 ELSE tp.title END,
+                 location     = CASE WHEN $5 THEN $6 ELSE tp.location END,
+                 note         = CASE WHEN $7 THEN $8 ELSE tp.note END,
+                 planned_date = CASE WHEN $9 THEN $10::date ELSE tp.planned_date END,
+                 planned_time = CASE WHEN $11 THEN $12 ELSE tp.planned_time END,
+                 trip_type    = CASE WHEN $13 THEN $14 ELSE tp.trip_type END,
+                 memory_note  = CASE WHEN $15 THEN $16 ELSE tp.memory_note END,
+                 rating       = CASE WHEN $17 THEN $18::smallint ELSE tp.rating END,
+                 is_done      = CASE WHEN $19 THEN $20::boolean ELSE tp.is_done END,
+                 updated_at   = NOW()
+             FROM users u
+             WHERE tp.id = $1
+               AND tp.couple_room_id = $2
+               AND tp.is_deleted = FALSE
+               AND u.id = tp.added_by
+             RETURNING tp.*, u.display_name AS added_by_name`,
+            [
+                id,
+                roomId,
+                hasTitle, hasTitle ? body.title : null,
+                hasLocation, hasLocation ? (body.location ?? '') : null,
+                hasNote, hasNote ? (body.note || null) : null,
+                hasPlannedDate, hasPlannedDate ? (body.planned_date || null) : null,
+                hasPlannedTime, hasPlannedTime ? (body.planned_time || null) : null,
+                hasTripType, hasTripType ? (body.trip_type === 'travel' ? 'travel' : 'date') : null,
+                hasMemoryNote, hasMemoryNote ? (body.memory_note || null) : null,
+                hasRating, hasRating ? (body.rating ?? null) : null,
+                hasIsDone, hasIsDone ? Boolean(body.is_done) : null,
+            ]
         );
 
         if (!result.rows.length) {
@@ -172,12 +212,14 @@ async function markDone(req, res, next) {
 
             const wasDone = currentResult.rows[0].is_done === true;
             const updatedResult = await client.query(
-                `UPDATE trip_plans
-                 SET is_done = $3
-                 WHERE id = $1
-                   AND couple_room_id = $2
-                   AND is_deleted = FALSE
-                 RETURNING *`,
+                `UPDATE trip_plans tp
+                 SET is_done = $3, updated_at = NOW()
+                 FROM users u
+                 WHERE tp.id = $1
+                   AND tp.couple_room_id = $2
+                   AND tp.is_deleted = FALSE
+                   AND u.id = tp.added_by
+                 RETURNING tp.*, u.display_name AS added_by_name`,
                 [id, roomId, done]
             );
 
@@ -214,7 +256,10 @@ async function markDone(req, res, next) {
             });
         }
 
-        res.json(tripItem);
+        res.json({
+            ...tripItem,
+            reward_coins: txResult.rewardResult?.awarded ? txResult.rewardResult.coins : 0,
+        });
     } catch (err) {
         next(err);
     }
@@ -260,19 +305,35 @@ async function updatePackingList(req, res, next) {
     try {
         const { id } = req.params;
         const roomId = req.coupleRoom.id;
-        const { packing_list } = req.body;
+        const userId = req.dbUser.id;
+        const { packing_list, packing_items } = req.body;
 
         const indices = Array.isArray(packing_list)
-            ? packing_list.map(Number).filter(n => !Number.isNaN(n) && n >= 0)
-            : [];
+            ? [...new Set(packing_list.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < 50))]
+            : undefined;
+        const customItems = Array.isArray(packing_items)
+            ? packing_items.slice(0, 40).map((it) => ({
+                id: String(it?.id || uuidv4()).slice(0, 48),
+                label: String(it?.label || '').trim().slice(0, 80),
+                checked: Boolean(it?.checked),
+                assignee: typeof it?.assignee === 'string' ? it.assignee.slice(0, 32) : '',
+            })).filter((it) => it.label.length > 0)
+            : undefined;
 
         const result = await query(
-            `UPDATE trip_plans
-             SET packing_list = $3::jsonb,
-                 updated_at = NOW()
-             WHERE id = $1 AND couple_room_id = $2 AND is_deleted = FALSE
-             RETURNING *`,
-            [id, roomId, JSON.stringify(indices)]
+            `UPDATE trip_plans tp
+             SET packing_list  = COALESCE($3::jsonb, tp.packing_list),
+                 packing_items = COALESCE($4::jsonb, tp.packing_items),
+                 updated_at    = NOW()
+             FROM users u
+             WHERE tp.id = $1 AND tp.couple_room_id = $2 AND tp.is_deleted = FALSE AND u.id = tp.added_by
+             RETURNING tp.*, u.display_name AS added_by_name`,
+            [
+                id,
+                roomId,
+                indices !== undefined ? JSON.stringify(indices) : null,
+                customItems !== undefined ? JSON.stringify(customItems) : null,
+            ]
         );
 
         if (!result.rows.length) {
@@ -283,18 +344,20 @@ async function updatePackingList(req, res, next) {
 
         const io = getIO();
         if (io) {
-            io.to(`room:${roomId}`).emit('trip:sync', {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('trip:sync', {
                 action: 'packing_update',
                 tripId: id,
                 item: updatedTrip,
-                packing_list: indices,
+                packing_list: updatedTrip.packing_list,
+                packing_items: updatedTrip.packing_items,
             });
         }
 
         res.json({
             success: true,
             item: updatedTrip,
-            packing_list: indices,
+            packing_list: updatedTrip.packing_list,
+            packing_items: updatedTrip.packing_items,
         });
     } catch (err) {
         next(err);

@@ -1,7 +1,7 @@
 const { query, transaction } = require('../config/database');
 const { v4: uuidv4 } = require('uuid');
 const { sendPushNotification } = require('../config/firebase');
-const { getIO } = require('../socket/socket.handler');
+const { getIO, isUserOnline } = require('../socket/socket.handler');
 const { awardLoveCoins, REWARD_PRESETS } = require('../services/loveCoinReward.service');
 
 // GET /api/mood/current
@@ -12,7 +12,7 @@ async function getCurrent(req, res, next) {
 
         const result = await query(
             `SELECT DISTINCT ON (user_id)
-              id, type, note, user_id, couple_room_id, voice_note_base64, voice_duration_seconds, created_at
+              id, type, note, user_id, couple_room_id, voice_note_base64, voice_duration_seconds, reactions, created_at
        FROM mood_logs
        WHERE couple_room_id = $1
          AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
@@ -143,14 +143,32 @@ async function create(req, res, next) {
             );
         }
 
-        // ── Push notification if partner offline ──────────────
-        if (partner?.fcm_token) {
+        // ── Push notification if partner offline (include 🎙️ for voice-only whispers!) ──
+        if (partner?.fcm_token && !isUserOnline(partner.id)) {
             const senderName = req.dbUser?.display_name || 'Bạn ơi';
-            const moodEmoji = { happy: '😊', sad: '😢', miss: '🥺', angry: '😤', love: '🥰' };
+            const moodMeta = {
+                happy: ['😊', 'vui vẻ'],
+                sad: ['😢', 'hơi buồn'],
+                miss: ['🥺', 'nhớ bạn'],
+                angry: ['😤', 'đang giận'],
+                love: ['🥰', 'yêu bạn lắm'],
+                pout: ['😠', 'đang dỗi xíu'],
+                tired: ['😩', 'mệt xỉu'],
+                hungry: ['🤤', 'thèm ăn quá'],
+                sleepy: ['😴', 'buồn ngủ'],
+                anxious: ['😟', 'hơi lo lắng'],
+            };
+            const [mEmoji, mLabel] = moodMeta[type] || ['💕', 'có tâm trạng mới'];
+            const hasVoice = Boolean(voice_note_base64 && voice_note_base64.length > 0);
+            const pushBody = note
+                ? (hasVoice ? `🎙️ “${note}”` : `“${note}”`)
+                : (hasVoice
+                    ? `🎙️ Đã gửi lời nhắn thoại (${durationSec || 1}s) — chạm để nghe nhé 💕`
+                    : `Đang cảm thấy ${mLabel}`);
             await sendPushNotification({
                 token: partner.fcm_token,
-                title: `${senderName} ${moodEmoji[type] || '💕'}`,
-                body: note ? `“${note}”` : `Đang cảm thấy ${type === 'happy' ? 'vui' : type === 'sad' ? 'buồn' : type === 'miss' ? 'nhớ' : type === 'angry' ? 'giận' : 'yêu thương'}`,
+                title: `${senderName} ${mEmoji}`,
+                body: pushBody,
                 data: {
                     type: 'MOOD_UPDATE',
                     mood: type,
@@ -160,10 +178,95 @@ async function create(req, res, next) {
             });
         }
 
-        res.status(201).json(entry);
+        res.status(201).json({
+            ...entry,
+            reward_coins: rewardResult?.awarded ? rewardResult.coins : 0,
+        });
     } catch (err) {
         next(err);
     }
 }
 
-module.exports = { getCurrent, getHistory, create };
+// POST /api/mood/:id/react – react/comfort partner's mood
+async function reactToMood(req, res, next) {
+    try {
+        const { id } = req.params;
+        const { id: roomId } = req.coupleRoom;
+        const userId = req.dbUser.id;
+        const displayName = req.dbUser.display_name || 'Người ấy';
+        const emoji = String(req.body.emoji || '').trim().slice(0, 12);
+
+        const cur = await query(
+            'SELECT id, user_id, reactions FROM mood_logs WHERE id = $1 AND couple_room_id = $2',
+            [id, roomId]
+        );
+        if (!cur.rows.length) {
+            return res.status(404).json({ error: 'Mood entry not found' });
+        }
+
+        const existing = Array.isArray(cur.rows[0].reactions) ? cur.rows[0].reactions : [];
+        const filtered = existing.filter((r) => r && r.userId !== userId);
+        const nextReactions = [
+            ...filtered,
+            { userId, displayName, emoji, createdAt: new Date().toISOString() },
+        ];
+
+        await query('UPDATE mood_logs SET reactions = $2::jsonb WHERE id = $1', [
+            id,
+            JSON.stringify(nextReactions),
+        ]);
+
+        const io = getIO();
+        if (io) {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('mood:reaction', {
+                id,
+                reactions: nextReactions,
+                actorName: displayName,
+                emoji,
+            });
+        }
+
+        // Notify mood author if offline
+        const authorId = cur.rows[0].user_id;
+        if (authorId && authorId !== userId && !isUserOnline(authorId)) {
+            const authorRes = await query('SELECT fcm_token FROM users WHERE id = $1', [authorId]);
+            if (authorRes.rows[0]?.fcm_token) {
+                await sendPushNotification({
+                    token: authorRes.rows[0].fcm_token,
+                    title: `${emoji} ${displayName} vừa thả cảm xúc cho tâm trạng của bạn`,
+                    body: 'Chạm mở LOVE+ xem người ấy dỗ dành bạn nè 💕',
+                    data: { type: 'MOOD_UPDATE', senderName: displayName },
+                });
+            }
+        }
+
+        res.json({ success: true, id, reactions: nextReactions });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// DELETE /api/mood/:id – delete own mood entry
+async function remove(req, res, next) {
+    try {
+        const { id } = req.params;
+        const { id: roomId } = req.coupleRoom;
+        const userId = req.dbUser.id;
+        const resDel = await query(
+            'DELETE FROM mood_logs WHERE id = $1 AND couple_room_id = $2 AND user_id = $3 RETURNING id',
+            [id, roomId, userId]
+        );
+        if (!resDel.rows.length) {
+            return res.status(404).json({ error: 'Mood entry not found' });
+        }
+        const io = getIO();
+        if (io) {
+            io.to(`room:${roomId}`).except(`user:${userId}`).emit('mood:deleted', { id });
+        }
+        res.json({ success: true, id });
+    } catch (err) {
+        next(err);
+    }
+}
+
+module.exports = { getCurrent, getHistory, create, reactToMood, remove };
