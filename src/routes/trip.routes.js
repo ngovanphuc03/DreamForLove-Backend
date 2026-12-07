@@ -23,8 +23,8 @@ router.post(
     '/',
     [
         body('title').notEmpty().isString().trim().isLength({ max: 120 }),
-        body('location').notEmpty().isString().trim().isLength({ max: 255 }),
-        body('note').optional().isString().trim().isLength({ max: 1500 }),
+        body('location').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1500 }),
         body('planned_date').optional({ nullable: true }).isISO8601(),
     ],
     validateRequest,
@@ -53,6 +53,8 @@ router.patch(
     ],
     validateRequest,
     tripCtrl.markDone
+);
+
 router.patch(
     '/:id/packing',
     [

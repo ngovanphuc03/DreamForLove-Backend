@@ -45,4 +45,12 @@ router.post(
     doodleCtrl.createDoodle
 );
 
+// DELETE /api/doodles/:id – Delete a doodle in this couple room
+router.delete(
+    '/:id',
+    [param('id').isUUID()],
+    validateRequest,
+    doodleCtrl.deleteDoodle
+);
+
 module.exports = router;

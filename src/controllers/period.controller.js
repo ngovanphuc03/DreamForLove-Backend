@@ -768,7 +768,22 @@ async function updatePeriodSettings(req, res) {
             return res.status(403).json({ error: 'Chỉ bạn nữ mới có quyền cập nhật chu kỳ' });
         }
 
-        const { lastPeriodDate, cycleLength = 28, periodDuration = 5, notes, asFemale } = req.body;
+        const {
+            lastPeriodDate: rawLastPeriodDate,
+            last_period_date,
+            cycleLength: rawCycleLength,
+            cycle_length,
+            periodDuration: rawPeriodDuration,
+            period_duration,
+            notes,
+            asFemale: rawAsFemale,
+            as_female,
+        } = req.body || {};
+
+        const lastPeriodDate = rawLastPeriodDate ?? last_period_date;
+        const cycleLength = rawCycleLength ?? cycle_length ?? 28;
+        const periodDuration = rawPeriodDuration ?? period_duration ?? 5;
+        const asFemale = rawAsFemale ?? as_female;
 
         if (!lastPeriodDate || isNaN(Date.parse(lastPeriodDate))) {
             return res.status(400).json({ error: 'Ngày bắt đầu chu kỳ không hợp lệ' });
@@ -776,7 +791,7 @@ async function updatePeriodSettings(req, res) {
 
         const cLen = Math.min(Math.max(parseInt(cycleLength, 10) || 28, 20), 45);
         const pDur = Math.min(Math.max(parseInt(periodDuration, 10) || 5, 2), 10);
-        const targetFemaleId = (asFemale === true || asFemale === 'true') ? userId : null;
+        const targetFemaleId = (asFemale === true || asFemale === 'true') ? userId : (assignedFemaleId || null);
 
         const result = await pool.query(
             `INSERT INTO couple_period_settings (couple_room_id, last_period_date, cycle_length, period_duration, notes, female_user_id, updated_at)
@@ -865,11 +880,11 @@ async function sendPeriodSOS(req, res) {
             sentAt: new Date().toISOString(),
         };
 
-        // Realtime socket emit
+        // Realtime socket emit (exclude sender)
         try {
             const io = getIO();
             if (io) {
-                io.to(`room:${coupleRoomId}`).emit('period:sos', sosPayload);
+                io.to(`room:${coupleRoomId}`).except(`user:${senderId}`).emit('period:sos', sosPayload);
             }
         } catch (wsErr) {
             logger.warn('Socket emit failed for period:sos:', wsErr);
@@ -883,8 +898,9 @@ async function sendPeriodSOS(req, res) {
                     title: `🍓 ${senderName} cần bạn dỗ dành nè!`,
                     body: note,
                     data: {
-                        type: 'period_sos',
-                        symptom,
+                        type: 'PERIOD_SOS',
+                        symptom: String(symptom),
+                        senderName: String(senderName),
                     },
                 });
             } catch (fcmErr) {
@@ -896,6 +912,90 @@ async function sendPeriodSOS(req, res) {
     } catch (err) {
         logger.error('Error in sendPeriodSOS:', err);
         return res.status(500).json({ error: 'Không gửi được tín hiệu SOS' });
+    }
+}
+
+/**
+ * POST /api/couple/period/care
+ * Partner (boyfriend) sends a warm care gesture/promise to girlfriend.
+ */
+async function sendPeriodCare(req, res) {
+    try {
+        const pool = getPool();
+        const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
+        const senderId = req.dbUser?.id || req.user?.id;
+
+        if (!coupleRoomId) {
+            return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
+        }
+
+        const {
+            message = 'Anh đang chuẩn bị trà gừng ấm và ôm em thật chặt đây 💕',
+            actionType = 'care',
+            emoji = '🧋',
+        } = req.body || {};
+
+        const cleanMsg = String(message).trim().slice(0, 300) || 'Anh đang chăm sóc cho em đây 💕';
+        const cleanEmoji = String(emoji).trim().slice(0, 12) || '🧋';
+
+        const partnerRes = await pool.query(
+            `SELECT u.id, u.display_name, u.fcm_token
+             FROM users u
+             JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+             WHERE cr.id = $1 AND u.id != $2`,
+            [coupleRoomId, senderId]
+        );
+        const partner = partnerRes.rows[0];
+
+        const senderRes = await pool.query(`SELECT display_name FROM users WHERE id = $1`, [senderId]);
+        const senderName = senderRes.rows[0]?.display_name || 'Người ấy';
+
+        const carePayload = {
+            senderId,
+            senderName,
+            actionType: String(actionType),
+            emoji: cleanEmoji,
+            message: cleanMsg,
+            sentAt: new Date().toISOString(),
+        };
+
+        try {
+            const io = getIO();
+            if (io && partner?.id) {
+                io.to(`user:${partner.id}`).emit('period:care', carePayload);
+            }
+        } catch (wsErr) {
+            logger.warn('Socket emit failed for period:care:', wsErr);
+        }
+
+        let pushSent = false;
+        if (partner && partner.fcm_token) {
+            try {
+                pushSent = await sendPushNotification({
+                    token: partner.fcm_token,
+                    title: `${cleanEmoji} ${senderName} gửi lời yêu thương cho em!`,
+                    body: cleanMsg,
+                    data: {
+                        type: 'PERIOD_CARE',
+                        actionType: String(actionType),
+                        emoji: cleanEmoji,
+                        senderName: String(senderName),
+                    },
+                });
+            } catch (fcmErr) {
+                logger.warn('FCM send failed for period care:', fcmErr);
+            }
+        }
+
+        return res.json({
+            success: true,
+            pushSent,
+            message: 'Đã gửi sự quan tâm tới người ấy 💕',
+            care: carePayload,
+        });
+    } catch (err) {
+        logger.error('Error in sendPeriodCare:', err);
+        return res.status(500).json({ error: 'Không gửi được lời quan tâm' });
     }
 }
 
@@ -1016,18 +1116,29 @@ async function upsertDailyLog(req, res) {
         }
 
         const {
-            logDate,
-            flowLevel = 0,
-            painLevel = 0,
+            logDate: rawLogDate,
+            log_date,
+            flowLevel: rawFlowLevel,
+            flow_level,
+            painLevel: rawPainLevel,
+            pain_level,
             moods = [],
             symptoms = [],
-            cervicalMucus = null,
+            cervicalMucus: rawCervicalMucus,
+            cervical_mucus,
             temperature = null,
-            lhTest = null,
+            lhTest: rawLhTest,
+            lh_test,
             intimacy = null,
             contraceptive = null,
             notes = '',
-        } = req.body;
+        } = req.body || {};
+
+        const logDate = rawLogDate ?? log_date;
+        const flowLevel = rawFlowLevel ?? flow_level ?? 0;
+        const painLevel = rawPainLevel ?? pain_level ?? 0;
+        const cervicalMucus = rawCervicalMucus ?? cervical_mucus ?? null;
+        const lhTest = rawLhTest ?? lh_test ?? null;
 
         if (!logDate || isNaN(Date.parse(logDate))) {
             return res.status(400).json({ error: 'Ngày ghi nhận không hợp lệ' });
@@ -1268,7 +1379,8 @@ async function toggleCycleStart(req, res) {
 
         await ensurePeriodTables(pool);
 
-        const { startDate } = req.body;
+        const { startDate: rawStartDate, start_date } = req.body || {};
+        const startDate = rawStartDate ?? start_date;
         if (!startDate || isNaN(Date.parse(startDate))) {
             return res.status(400).json({ error: 'Ngày bắt đầu không hợp lệ' });
         }
@@ -1396,7 +1508,9 @@ async function toggleCycleEnd(req, res) {
 
         await ensurePeriodTables(pool);
 
-        const { endDate, cycleId } = req.body;
+        const { endDate: rawEndDate, end_date, cycleId: rawCycleId, cycle_id } = req.body || {};
+        const endDate = rawEndDate ?? end_date;
+        const cycleId = rawCycleId ?? cycle_id;
         if (!endDate || isNaN(Date.parse(endDate))) {
             return res.status(400).json({ error: 'Ngày kết thúc không hợp lệ' });
         }
@@ -1421,9 +1535,14 @@ async function toggleCycleEnd(req, res) {
         }
 
         const cycleRes = await pool.query(
-            `SELECT start_date::text as start_date, end_date::text as end_date FROM couple_period_cycles WHERE id = $1`,
-            [targetCycleId]
+            `SELECT start_date::text as start_date, end_date::text as end_date
+             FROM couple_period_cycles
+             WHERE id = $1 AND couple_room_id = $2`,
+            [targetCycleId, coupleRoomId]
         );
+        if (!cycleRes.rows.length) {
+            return res.status(404).json({ error: 'Không tìm thấy chu kỳ thuộc phòng đôi của bạn' });
+        }
         const cycle = cycleRes.rows[0];
         const startDate = new Date(cycle.start_date);
         const endD = new Date(dateStr);
@@ -1436,8 +1555,8 @@ async function toggleCycleEnd(req, res) {
         await pool.query(
             `UPDATE couple_period_cycles
              SET end_date = $2, period_duration = $3, updated_at = NOW()
-             WHERE id = $1`,
-            [targetCycleId, newEndDate, newDuration]
+             WHERE id = $1 AND couple_room_id = $4`,
+            [targetCycleId, newEndDate, newDuration, coupleRoomId]
         );
 
         const stats = await computeCycleStats(pool, coupleRoomId);
@@ -1526,6 +1645,7 @@ module.exports = {
     getPeriodData,
     updatePeriodSettings,
     sendPeriodSOS,
+    sendPeriodCare,
     setPeriodRole,
     getDailyLogs,
     upsertDailyLog,

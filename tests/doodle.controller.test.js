@@ -7,6 +7,7 @@ const {
     getDoodleHistory,
     getDoodleById,
     createDoodle,
+    deleteDoodle,
 } = require('../src/controllers/doodle.controller');
 
 beforeEach(() => {
@@ -137,7 +138,9 @@ describe('Doodle Controller', () => {
                 is_chain: true,
                 parent_doodle_id: 'd-prev',
             };
-            mockQuery.mockResolvedValueOnce({ rows: [created] });
+            mockQuery
+                .mockResolvedValueOnce({ rows: [{ '?column?': 1 }] })
+                .mockResolvedValueOnce({ rows: [created] });
 
             const req = mockReq({
                 body: {
@@ -154,6 +157,32 @@ describe('Doodle Controller', () => {
 
             expect(res.status).toHaveBeenCalledWith(201);
             expect(res.json.mock.calls[0][0].doodle.is_chain).toBe(true);
+        });
+    });
+
+    describe('DELETE /api/doodles/:id', () => {
+        it('should delete doodle and return success', async () => {
+            mockQuery.mockResolvedValueOnce({ rows: [{ id: 'd-del' }] });
+
+            const req = mockReq({ params: { id: 'd-del' } });
+            const res = mockRes();
+            const next = mockNext();
+
+            await deleteDoodle(req, res, next);
+
+            expect(res.json).toHaveBeenCalledWith({ success: true, id: 'd-del' });
+        });
+
+        it('should return 404 when doodle does not exist', async () => {
+            mockQuery.mockResolvedValueOnce({ rows: [] });
+
+            const req = mockReq({ params: { id: 'missing' } });
+            const res = mockRes();
+            const next = mockNext();
+
+            await deleteDoodle(req, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(404);
         });
     });
 });

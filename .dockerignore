@@ -1,5 +1,12 @@
 .env
+.env.*
 node_modules/
 logs/
 *.log
 firebase-service-account.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+.git/
+.git - Copy/
+tests/

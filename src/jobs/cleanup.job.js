@@ -29,9 +29,11 @@ function startCleanupJob() {
                 const roomIds = expired.rows.map((r) => r.id);
                 logger.info(`[Cron] Purging ${roomIds.length} room(s): ${roomIds.join(', ')}`);
 
-                // 2. Delete child data in dependency order
+                // 2. Delete child data in dependency order (SAVEPOINT per table prevents aborting transaction)
                 const childTables = [
                     'mood_logs',
+                    'love_doodles',
+                    'daily_couple_qa',
                     'wish_items',
                     'food_history',
                     'food_items',
@@ -40,6 +42,9 @@ function startCleanupJob() {
                     'couple_period_daily_logs',
                     'couple_period_cycles',
                     'couple_period_settings',
+                    'partner_cheatsheets',
+                    'couple_achievements',
+                    'pet_expeditions',
                     'pet_care_actions',
                     'pet_inventory',
                     'couple_pet',
@@ -47,12 +52,17 @@ function startCleanupJob() {
                 ];
 
                 for (const table of childTables) {
+                    const sp = `sp_clean_${table}`;
                     try {
+                        await client.query(`SAVEPOINT ${sp}`);
                         await client.query(
                             `DELETE FROM ${table} WHERE couple_room_id = ANY($1::uuid[])`,
                             [roomIds]
                         );
+                        await client.query(`RELEASE SAVEPOINT ${sp}`);
                     } catch (tableErr) {
+                        await client.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+                        await client.query(`RELEASE SAVEPOINT ${sp}`);
                         logger.warn(`[Cron] Purge table ${table} warning: ${tableErr.message}`);
                     }
                 }

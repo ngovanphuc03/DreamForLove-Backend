@@ -97,8 +97,12 @@ function initSocket(io) {
         }
 
         // ── Event: client requests to join a room (after pairing completes) ─────
-        socket.on('room:join', async ({ coupleRoomId }) => {
+        socket.on('room:join', async (payload = {}) => {
             try {
+                const { coupleRoomId } = payload || {};
+                if (!coupleRoomId) {
+                    return socket.emit('error', { message: 'coupleRoomId is required' });
+                }
                 // Verify this user belongs to that room
                 const result = await query(
                     `SELECT 1 FROM couple_rooms
@@ -109,6 +113,9 @@ function initSocket(io) {
                 );
                 if (!result.rows.length) {
                     return socket.emit('error', { message: 'Not authorised for this room' });
+                }
+                if (socket.coupleRoomId && socket.coupleRoomId !== coupleRoomId) {
+                    socket.leave(`room:${socket.coupleRoomId}`);
                 }
                 socket.coupleRoomId = coupleRoomId;
                 socket.join(`room:${coupleRoomId}`);
@@ -131,7 +138,8 @@ function initSocket(io) {
         // The REST controller already persists the mood; the socket event is for
         // real-time delivery. The REST call also emits this for offline-safe FCM,
         // but if the client is online it can emit directly too.
-        socket.on('mood:update', async ({ moodType }) => {
+        socket.on('mood:update', async (payload = {}) => {
+            const { moodType } = payload || {};
             if (!socket.coupleRoomId) {
                 return socket.emit('error', { message: 'Not in a couple room' });
             }
@@ -149,13 +157,15 @@ function initSocket(io) {
         });
 
         // ── Event: wishlist item added/updated/deleted (live sync) ───────────────
-        socket.on('wishlist:changed', ({ action, item }) => {
+        socket.on('wishlist:changed', (payload = {}) => {
+            const { action, item } = payload || {};
             if (!socket.coupleRoomId) return;
             socket.to(`room:${socket.coupleRoomId}`).emit('wishlist:sync', { action, item });
         });
 
         // ── Event: food list changed ─────────────────────────────────────────────
-        socket.on('food:changed', ({ action, item }) => {
+        socket.on('food:changed', (payload = {}) => {
+            const { action, item } = payload || {};
             if (!socket.coupleRoomId) return;
             socket.to(`room:${socket.coupleRoomId}`).emit('food:sync', { action, item });
         });
@@ -189,11 +199,11 @@ function initSocket(io) {
                 );
                 if (partnerRes.rows.length) {
                     const partner = partnerRes.rows[0];
-                    const partnerOnline = isUserOnline(partner.id);
-                    if (!partnerOnline && partner.fcm_token) {
+                    if (partner.fcm_token) {
                         const title = `${emoji || '🍜'} Kèo ăn uống từ ${senderName}!`;
                         const body = `${senderName} rủ bạn đi ăn ${foodName || 'món này'}. Vào duyệt liền nhé 💕`;
-                        await sendPushNotification(partner.fcm_token, {
+                        await sendPushNotification({
+                            token: partner.fcm_token,
                             title,
                             body,
                             data: {
@@ -252,9 +262,9 @@ function initSocket(io) {
                 );
                 if (partnerRes.rows.length) {
                     const partner = partnerRes.rows[0];
-                    const partnerOnline = isUserOnline(partner.id);
-                    if (!partnerOnline && partner.fcm_token) {
-                        await sendPushNotification(partner.fcm_token, {
+                    if (partner.fcm_token) {
+                        await sendPushNotification({
+                            token: partner.fcm_token,
                             title: `🍓 ${senderName} cần bạn dỗ dành nè!`,
                             body: note,
                             data: {
@@ -299,8 +309,7 @@ function initSocket(io) {
                 );
                 if (partnerRes.rows.length) {
                     const partner = partnerRes.rows[0];
-                    const partnerOnline = isUserOnline(partner.id);
-                    if (!partnerOnline && partner.fcm_token) {
+                    if (partner.fcm_token) {
                         const title = `${emoji} ${senderName} đang xuất phát!`;
                         const body = `Đang tới ${placeTitle} bằng ${travelMode}. Chuẩn bị gặp nhau nhé 💕`;
                         await sendPushNotification({
@@ -439,13 +448,17 @@ function initSocket(io) {
             }
 
             const partnerOnline = isUserOnline(partnerId);
-            const pingType = (data && data.type === 'hug') ? 'hug' : 'heartbeat';
+            const allowedPingTypes = ['heartbeat', 'hug', 'cardiac_surge', 'reaction'];
+            const rawPingType = (data && typeof data.type === 'string') ? data.type : 'heartbeat';
+            const pingType = allowedPingTypes.includes(rawPingType) ? rawPingType : 'heartbeat';
+            const reactionEmoji = (data && typeof data.emoji === 'string') ? data.emoji.trim().slice(0, 12) : null;
 
             // 1. Emit directly to partner user room (robust even if partner has not joined room:<id>)
             io.to(`user:${partnerId}`).emit('partner:ping', {
                 userId,
                 displayName: socket.dbUser.display_name,
                 type: pingType,
+                ...(reactionEmoji ? { emoji: reactionEmoji } : {}),
             });
 
             // 2. Acknowledge back to sender immediately (do not wait for FCM)
@@ -465,17 +478,32 @@ function initSocket(io) {
                 (async () => {
                     try {
                         logger.info(`[Socket] Partner (${partnerDisplayName || partnerId}) FCM token: found`);
-                        const pushTitle = pingType === 'hug'
-                            ? `${socket.dbUser.display_name} gửi một cái ôm ấm áp 🤗`
-                            : `${socket.dbUser.display_name} nhớ bạn 💕`;
-                        const pushBody = pingType === 'hug'
-                            ? 'Một cái ôm siết chặt tràn đầy yêu thương từ người ấy 💕'
-                            : 'Chạm vào để xem rung tim!';
+                        let pushTitle = `${socket.dbUser.display_name} nhớ bạn 💕`;
+                        let pushBody = 'Chạm vào để xem rung tim!';
+                        let pushDataType = 'HEARTBEAT_PING';
+
+                        if (pingType === 'hug') {
+                            pushTitle = `${socket.dbUser.display_name} gửi một cái ôm ấm áp 🤗`;
+                            pushBody = 'Một cái ôm siết chặt tràn đầy yêu thương từ người ấy 💕';
+                            pushDataType = 'WARM_HUG';
+                        } else if (pingType === 'cardiac_surge') {
+                            pushTitle = `💓 ${socket.dbUser.display_name} gửi sóng nhịp tim cực mạnh!`;
+                            pushBody = 'Trái tim người ấy đang đập loạn nhịp vì bạn đó ✨';
+                            pushDataType = 'CARDIAC_SURGE';
+                        } else if (pingType === 'reaction') {
+                            pushTitle = `${reactionEmoji || '✨'} ${socket.dbUser.display_name} thả cảm xúc cho bạn`;
+                            pushBody = 'Mở LOVE+ xem cảm xúc ngọt ngào từ người ấy nhé 💕';
+                            pushDataType = 'PARTNER_REACTION';
+                        }
+
                         const sent = await sendPushNotification({
                             token: partnerFcmToken,
                             title: pushTitle,
                             body: pushBody,
-                            data: { type: pingType === 'hug' ? 'WARM_HUG' : 'HEARTBEAT_PING' },
+                            data: {
+                                type: pushDataType,
+                                ...(reactionEmoji ? { emoji: reactionEmoji } : {}),
+                            },
                         });
 
                         socket.emit('ping:sent:update', {

@@ -71,20 +71,23 @@ async function sendPushNotification(arg1, arg2) {
         Object.entries(data ?? {}).map(([k, v]) => [k, String(v)])
     );
 
-    // NOTE: Do not pass vibrateTimingsMillis here.
-    // Some environments/SDK combinations may reject array payloads.
-    // Vibration behavior is controlled by Android notification channel on client.
+    const pushType = String(stringData.type || 'general').toLowerCase();
+    const isUrgentHeartbeat = pushType === 'heartbeat_ping' || pushType === 'warm_hug' || pushType === 'period_sos';
+    const collapseKey = isUrgentHeartbeat ? `love_${pushType}` : `love_update_${pushType}`;
+    const channelId = 'heartbeat_channel';
+
+    // AndroidConfig.ttl is in MILLISECONDS (86,400,000 ms = 24 hours)
     const primaryMessage = {
         token,
         notification: { title, body },
         data: stringData,
         android: {
             priority: 'high',
-            ttl: 60 * 60 * 24,
-            collapseKey: 'heartbeat_ping',
+            ttl: 24 * 60 * 60 * 1000,
+            collapseKey,
             directBootOk: true,
             notification: {
-                channelId: 'heartbeat_channel',
+                channelId,
                 sound: 'default',
                 priority: 'high',
                 clickAction: 'FLUTTER_NOTIFICATION_CLICK',
@@ -111,6 +114,17 @@ async function sendPushNotification(arg1, arg2) {
         return true;
     } catch (err) {
         logger.error(`[FCM] primary send failed: code=${err.code || 'unknown'} message=${err.message}`);
+        if (
+            err.code === 'messaging/registration-token-not-registered' ||
+            err.code === 'messaging/invalid-registration-token'
+        ) {
+            try {
+                const { query } = require('./database');
+                await query('UPDATE users SET fcm_token = NULL, updated_at = NOW() WHERE fcm_token = $1', [token]);
+                logger.info('[FCM] Cleared stale unregistered FCM token from database');
+            } catch (_) {}
+            return false;
+        }
     }
 
     // Fallback payload (minimal) to maximize deliverability.

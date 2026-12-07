@@ -6,6 +6,7 @@ const {
     getPeriodData,
     updatePeriodSettings,
     sendPeriodSOS,
+    sendPeriodCare,
     setPeriodRole,
     getDailyLogs,
     upsertDailyLog,
@@ -22,6 +23,7 @@ router.use(verifyAuth, requireCouple);
 router.get('/', getPeriodData);
 router.put('/', updatePeriodSettings);
 router.post('/sos', sendPeriodSOS);
+router.post('/care', sendPeriodCare);
 router.post('/role', setPeriodRole);
 router.get('/logs', getDailyLogs);
 router.post('/log', upsertDailyLog);

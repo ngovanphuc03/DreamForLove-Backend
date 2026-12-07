@@ -1,6 +1,7 @@
-const { query } = require('../config/database');
+const { query, transaction } = require('../config/database');
 const { v4: uuidv4 } = require('uuid');
 const { deleteFirebaseUser } = require('../config/firebase');
+const { getIO } = require('../socket/socket.handler');
 const logger = require('../config/logger');
 
 // POST /api/auth/login
@@ -131,20 +132,76 @@ async function updateFcmToken(req, res, next) {
 // DELETE /api/auth/account
 async function deleteAccount(req, res, next) {
     try {
-        const userId = req.dbUser.id;
         const firebaseUid = req.user.uid;
+        let userId = req.dbUser?.id || null;
 
-        // Step 1: Delete Firebase user (prevents re-login with same Google account)
+        if (!userId) {
+            const lookup = await query('SELECT id FROM users WHERE firebase_uid = $1 LIMIT 1', [firebaseUid]);
+            userId = lookup.rows[0]?.id || null;
+        }
+
+        const affectedRoomIds = [];
+
+        // Step 1: Delete PostgreSQL data inside a transaction FIRST so FK issues never leave Firebase deleted with orphaned DB rows
+        if (userId) {
+            await transaction(async (client) => {
+                const roomsRes = await client.query(
+                    'SELECT id FROM couple_rooms WHERE user_a_id = $1 OR user_b_id = $1',
+                    [userId]
+                );
+                for (const r of roomsRes.rows) {
+                    affectedRoomIds.push(r.id);
+                }
+
+                // Clean child records owned/referenced by this user (avoiding NOT NULL FK 23503 errors)
+                const safeDelete = async (sql, params) => {
+                    const sp = `sp_del_${Math.random().toString(36).slice(2, 8)}`;
+                    try {
+                        await client.query(`SAVEPOINT ${sp}`);
+                        await client.query(sql, params);
+                        await client.query(`RELEASE SAVEPOINT ${sp}`);
+                    } catch (e) {
+                        await client.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+                        await client.query(`RELEASE SAVEPOINT ${sp}`);
+                        logger.warn(`[deleteAccount] cleanup warning: ${e.message}`);
+                    }
+                };
+
+                await safeDelete('DELETE FROM pairing_codes WHERE created_by = $1', [userId]);
+                await safeDelete('DELETE FROM wish_items WHERE added_by = $1', [userId]);
+                await safeDelete('DELETE FROM food_items WHERE added_by = $1', [userId]);
+                await safeDelete('DELETE FROM trip_plans WHERE added_by = $1', [userId]);
+                await safeDelete('DELETE FROM mood_logs WHERE user_id = $1', [userId]);
+                await safeDelete('DELETE FROM love_doodles WHERE sender_id = $1', [userId]);
+                await safeDelete('DELETE FROM daily_couple_qa WHERE user_a_id = $1 OR user_b_id = $1', [userId]);
+                await safeDelete('UPDATE couple_rooms SET status = $2, deactivated_at = NOW(), delete_after = NOW() + INTERVAL \'30 days\' WHERE user_a_id = $1 OR user_b_id = $1', [userId, 'inactive']);
+
+                await client.query('DELETE FROM users WHERE id = $1', [userId]);
+            });
+        }
+
+        // Notify partner rooms over socket if active
+        const io = getIO();
+        if (io && affectedRoomIds.length > 0) {
+            for (const rid of affectedRoomIds) {
+                io.to(`room:${rid}`).emit('couple:disconnected', {
+                    roomId: rid,
+                    byUserId: userId,
+                    reason: 'account_deleted',
+                    at: new Date().toISOString(),
+                });
+                io.in(`room:${rid}`).socketsLeave(`room:${rid}`);
+            }
+        }
+
+        // Step 2: Delete Firebase user only AFTER DB transaction commits cleanly
         try {
             await deleteFirebaseUser(firebaseUid);
         } catch (fbErr) {
-            // In dev mode or if Firebase is unavailable, log warn but continue
             logger.warn(`[deleteAccount] Firebase user delete skipped for uid=${firebaseUid}: ${fbErr.message}`);
         }
 
-        // Step 2: Delete DB record (CASCADE removes couple room, wishlist, etc.)
-        await query('DELETE FROM users WHERE id = $1', [userId]);
-        res.json({ success: true, message: 'Account deleted successfully' });
+        res.json({ success: true, message: 'Tài khoản đã được xóa an toàn' });
     } catch (err) {
         next(err);
     }

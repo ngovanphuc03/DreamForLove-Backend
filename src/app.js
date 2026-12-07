@@ -110,17 +110,21 @@ app.get('/health', async (_, res) => {
     try {
         const pool = getPool();
         if (pool) {
-            const result = await pool.query(
-                `SELECT table_name FROM information_schema.tables 
-                 WHERE table_schema = 'public' ORDER BY table_name`
-            );
-            tables = result.rows.map(r => r.table_name);
+            if (isDevEnv) {
+                const result = await pool.query(
+                    `SELECT table_name FROM information_schema.tables 
+                     WHERE table_schema = 'public' ORDER BY table_name`
+                );
+                tables = result.rows.map(r => r.table_name);
+            } else {
+                await pool.query('SELECT 1');
+            }
             dbStatus = 'connected';
         } else {
             dbStatus = 'no pool';
         }
     } catch (err) {
-        dbStatus = `error: ${err.message}`;
+        dbStatus = isDevEnv ? `error: ${err.message}` : 'error';
     }
 
     res.json({
@@ -128,15 +132,13 @@ app.get('/health', async (_, res) => {
         version: '1.0.1',
         time: new Date().toISOString(),
         message: '💕 DreamForLove API is running',
-        env: process.env.NODE_ENV || 'not set',
         db: dbStatus,
-        tables,
+        ...(isDevEnv ? { env: process.env.NODE_ENV || 'development', tables } : {}),
     });
 });
 
 // ── API Routes ───────────────────────────────────────────────
 app.use('/api', auditRequest);
-app.use('/api/v1', auditRequest);
 app.use('/api', routes);
 app.use('/api/v1', routes);
 

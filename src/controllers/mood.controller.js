@@ -15,7 +15,7 @@ async function getCurrent(req, res, next) {
               id, type, note, user_id, couple_room_id, voice_note_base64, voice_duration_seconds, created_at
        FROM mood_logs
        WHERE couple_room_id = $1
-         AND created_at >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+         AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
        ORDER BY user_id, created_at DESC`,
             [roomId]
         );
@@ -150,8 +150,13 @@ async function create(req, res, next) {
             await sendPushNotification({
                 token: partner.fcm_token,
                 title: `${senderName} ${moodEmoji[type] || '💕'}`,
-                body: `Đang cảm thấy ${type === 'happy' ? 'vui' : type === 'sad' ? 'buồn' : type === 'miss' ? 'nhớ' : type === 'angry' ? 'giận' : 'yêu thương'}`,
-                data: { type: 'MOOD_UPDATE', mood: type },
+                body: note ? `“${note}”` : `Đang cảm thấy ${type === 'happy' ? 'vui' : type === 'sad' ? 'buồn' : type === 'miss' ? 'nhớ' : type === 'angry' ? 'giận' : 'yêu thương'}`,
+                data: {
+                    type: 'MOOD_UPDATE',
+                    mood: type,
+                    note: note || '',
+                    senderName,
+                },
             });
         }
 

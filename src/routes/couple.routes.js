@@ -12,6 +12,23 @@ const {
 
 const router = express.Router();
 
+// Helper: compare date string against current Vietnam (UTC+7) calendar date
+function isFutureVietnamDate(value) {
+    const input = new Date(value);
+    if (Number.isNaN(input.getTime())) {
+        throw new Error('start_date is invalid');
+    }
+    const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const vnTodayStr = vnNow.toISOString().slice(0, 10);
+    const inputDateStr = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value.trim())
+        ? value.trim().slice(0, 10)
+        : new Date(input.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (inputDateStr > vnTodayStr) {
+        throw new Error('start_date cannot be in the future');
+    }
+    return true;
+}
+
 // All couple routes require authentication
 router.use(verifyAuth);
 
@@ -24,6 +41,9 @@ router.get('/progress', requireCouple, coupleCtrl.getProgress);
 // POST /api/couple/generate-code – generate 6-digit pairing code
 router.post('/generate-code', generateCodeLimiter, coupleCtrl.generateCode);
 
+// POST /api/couple/reconnect – restore recently disconnected room within 30-day window
+router.post('/reconnect', coupleCtrl.reconnect);
+
 // POST /api/couple/join – join via pairing code (rate-limited to prevent brute-force)
 router.post(
     '/join',
@@ -32,18 +52,7 @@ router.post(
         body('code').isLength({ min: 6, max: 6 }).isNumeric(),
         body('start_date')
             .isISO8601()
-            .custom((value) => {
-                const input = new Date(value);
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                if (Number.isNaN(input.getTime())) {
-                    throw new Error('start_date is invalid');
-                }
-                if (input > today) {
-                    throw new Error('start_date cannot be in the future');
-                }
-                return true;
-            }),
+            .custom(isFutureVietnamDate),
     ],
     validateRequest,
     coupleCtrl.joinWithCode
@@ -87,18 +96,7 @@ router.patch(
         body('start_date')
             .notEmpty()
             .isISO8601()
-            .custom((value) => {
-                const input = new Date(value);
-                const today = new Date();
-                today.setHours(23, 59, 59, 999);
-                if (Number.isNaN(input.getTime())) {
-                    throw new Error('start_date is invalid');
-                }
-                if (input > today) {
-                    throw new Error('start_date cannot be in the future');
-                }
-                return true;
-            }),
+            .custom(isFutureVietnamDate),
     ],
     validateRequest,
     coupleCtrl.updateStartDate

@@ -4,6 +4,7 @@ const { randomInt } = require('crypto');
 const { getIO } = require('../socket/socket.handler');
 const { isUserOnline } = require('../socket/socket.handler');
 const { sendPushNotification } = require('../config/firebase');
+const logger = require('../config/logger');
 
 const PAIRING_CODE_EXPIRY_SECONDS = 15 * 60;
 const PAIRING_CODE_MAX_RETRIES = 5;
@@ -74,7 +75,32 @@ async function getMyRoom(req, res, next) {
         );
 
         if (!roomResult.rows.length) {
-            return res.json({ room: null });
+            // Check if user has a recently disconnected room that can still be restored
+            const recoverableRes = await query(
+                `SELECT cr.id, cr.delete_after, cr.start_date,
+                        u.display_name AS partner_name
+                 FROM couple_rooms cr
+                 LEFT JOIN users u ON u.id = CASE
+                     WHEN cr.user_a_id = $1 THEN cr.user_b_id
+                     ELSE cr.user_a_id
+                 END
+                 WHERE (cr.user_a_id = $1 OR cr.user_b_id = $1)
+                   AND cr.status = 'inactive'
+                   AND (cr.delete_after IS NULL OR cr.delete_after > NOW())
+                 ORDER BY cr.deactivated_at DESC NULLS LAST, cr.updated_at DESC
+                 LIMIT 1`,
+                [userId]
+            );
+            const rec = recoverableRes.rows[0] || null;
+            return res.json({
+                room: null,
+                recoverable_room: rec ? {
+                    id: rec.id,
+                    partner_name: rec.partner_name || 'Người ấy 💕',
+                    start_date: rec.start_date,
+                    delete_after: rec.delete_after,
+                } : null,
+            });
         }
 
         const room = roomResult.rows[0];
@@ -497,9 +523,95 @@ async function disconnect(req, res, next) {
                 byUserId: userId,
                 at: new Date().toISOString(),
             });
+            // Evict sockets from the deactivated room channel so stale connections cannot receive events
+            io.in(`room:${roomId}`).socketsLeave(`room:${roomId}`);
         }
 
         res.json({ success: true, message: 'Đã ngắt kết nối. Dữ liệu sẽ được xóa sau 30 ngày.' });
+    } catch (err) {
+        next(err);
+    }
+}
+
+// POST /api/couple/reconnect  (Restore recently disconnected room within retention window)
+async function reconnect(req, res, next) {
+    try {
+        const userResult = await query(
+            'SELECT id, display_name, photo_url FROM users WHERE firebase_uid = $1',
+            [req.user.uid]
+        );
+        const me = userResult.rows[0];
+        if (!me) return res.status(404).json({ error: 'User not found' });
+
+        // Ensure current user doesn't already have an active room
+        const activeCheck = await query(
+            `SELECT id FROM couple_rooms
+             WHERE status = 'active' AND (user_a_id = $1 OR user_b_id = $1)
+             LIMIT 1`,
+            [me.id]
+        );
+        if (activeCheck.rows.length) {
+            return res.status(409).json({ error: 'Bạn đã có phòng đôi đang hoạt động.' });
+        }
+
+        const inactiveRes = await query(
+            `SELECT * FROM couple_rooms
+             WHERE (user_a_id = $1 OR user_b_id = $1)
+               AND status = 'inactive'
+               AND (delete_after IS NULL OR delete_after > NOW())
+             ORDER BY deactivated_at DESC NULLS LAST, updated_at DESC
+             LIMIT 1`,
+            [me.id]
+        );
+        if (!inactiveRes.rows.length) {
+            return res.status(404).json({ error: 'Không tìm thấy phòng đôi cũ nào có thể khôi phục.' });
+        }
+
+        const room = inactiveRes.rows[0];
+        const partnerId = room.user_a_id === me.id ? room.user_b_id : room.user_a_id;
+
+        if (partnerId) {
+            const partnerActive = await query(
+                `SELECT id FROM couple_rooms
+                 WHERE status = 'active' AND (user_a_id = $1 OR user_b_id = $1)
+                 LIMIT 1`,
+                [partnerId]
+            );
+            if (partnerActive.rows.length) {
+                return res.status(409).json({ error: 'Người ấy hiện đang ở trong một phòng đôi khác.' });
+            }
+        }
+
+        const restoredRes = await query(
+            `UPDATE couple_rooms
+             SET status = 'active',
+                 deactivated_at = NULL,
+                 delete_after = NULL,
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *, ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - start_date) AS days_together`,
+            [room.id]
+        );
+        const restored = restoredRes.rows[0];
+
+        const io = getIO();
+        if (io && partnerId) {
+            io.to(`user:${partnerId}`).emit('pairing:completed', {
+                roomId: restored.id,
+                partnerId: me.id,
+                partnerName: me.display_name || 'Người ấy 💕',
+                partnerAvatar: me.photo_url,
+                startDate: restored.start_date,
+                restored: true,
+            });
+        }
+
+        return res.json({
+            success: true,
+            message: 'Đã khôi phục phòng đôi thành công 💕',
+            roomId: restored.id,
+            days_together: restored.days_together,
+        });
     } catch (err) {
         next(err);
     }
@@ -533,7 +645,10 @@ async function sendHeartbeat(req, res, next) {
         }
 
         const partnerOnline = isUserOnline(partner.id);
-        const pingType = req.body?.type === 'hug' ? 'hug' : 'heartbeat';
+        const allowedPingTypes = ['heartbeat', 'hug', 'cardiac_surge', 'reaction'];
+        const rawType = typeof req.body?.type === 'string' ? req.body.type : 'heartbeat';
+        const pingType = allowedPingTypes.includes(rawType) ? rawType : 'heartbeat';
+        const reactionEmoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 12) : null;
 
         // Realtime delivery to partner sockets (if connected)
         const io = getIO();
@@ -542,6 +657,7 @@ async function sendHeartbeat(req, res, next) {
                 userId,
                 displayName: req.dbUser.display_name,
                 type: pingType,
+                ...(reactionEmoji ? { emoji: reactionEmoji } : {}),
             });
         }
 
@@ -551,17 +667,32 @@ async function sendHeartbeat(req, res, next) {
 
         if (partner.fcm_token) {
             try {
-                const pushTitle = pingType === 'hug'
-                    ? `${req.dbUser.display_name} gửi một cái ôm ấm áp 🤗`
-                    : `${req.dbUser.display_name} nhớ bạn 💕`;
-                const pushBody = pingType === 'hug'
-                    ? 'Một cái ôm siết chặt tràn đầy yêu thương từ người ấy 💕'
-                    : 'Chạm vào để xem rung tim!';
+                let pushTitle = `${req.dbUser.display_name} nhớ bạn 💕`;
+                let pushBody = 'Chạm vào để xem rung tim!';
+                let pushDataType = 'HEARTBEAT_PING';
+
+                if (pingType === 'hug') {
+                    pushTitle = `${req.dbUser.display_name} gửi một cái ôm ấm áp 🤗`;
+                    pushBody = 'Một cái ôm siết chặt tràn đầy yêu thương từ người ấy 💕';
+                    pushDataType = 'WARM_HUG';
+                } else if (pingType === 'cardiac_surge') {
+                    pushTitle = `💓 ${req.dbUser.display_name} gửi sóng nhịp tim cực mạnh!`;
+                    pushBody = 'Trái tim người ấy đang đập loạn nhịp vì bạn đó ✨';
+                    pushDataType = 'CARDIAC_SURGE';
+                } else if (pingType === 'reaction') {
+                    pushTitle = `${reactionEmoji || '✨'} ${req.dbUser.display_name} thả cảm xúc cho bạn`;
+                    pushBody = 'Mở LOVE+ xem cảm xúc ngọt ngào từ người ấy nhé 💕';
+                    pushDataType = 'PARTNER_REACTION';
+                }
+
                 pushSent = await sendPushNotification({
                     token: partner.fcm_token,
                     title: pushTitle,
                     body: pushBody,
-                    data: { type: pingType === 'hug' ? 'WARM_HUG' : 'HEARTBEAT_PING' },
+                    data: {
+                        type: pushDataType,
+                        ...(reactionEmoji ? { emoji: reactionEmoji } : {}),
+                    },
                 });
                 pushReason = pushSent ? 'sent' : 'push_send_failed';
             } catch (_) {
@@ -596,6 +727,7 @@ async function updateMemoryPhoto(req, res, next) {
         const result = await query(
             `UPDATE couple_rooms
              SET memory_photo_base64 = $2,
+                 memory_photo_url = NULL,
                  updated_at = NOW()
              WHERE id = $1
              RETURNING id, memory_photo_base64, updated_at`,
@@ -611,6 +743,36 @@ async function updateMemoryPhoto(req, res, next) {
                 hasPhoto: !!updated?.memory_photo_base64,
                 updatedAt: updated?.updated_at || new Date().toISOString(),
             });
+        }
+
+        // Send FCM push so partner's Locket Home Widget refreshes in background too
+        if (updated?.memory_photo_base64) {
+            try {
+                const partnerRes = await query(
+                    `SELECT u.id, u.fcm_token
+                     FROM users u
+                     JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+                     WHERE cr.id = $1 AND u.id != $2 AND cr.status = 'active'
+                     LIMIT 1`,
+                    [roomId, userId]
+                );
+                const partner = partnerRes.rows[0];
+                if (partner?.fcm_token) {
+                    const senderName = req.dbUser?.display_name || 'Người ấy';
+                    await sendPushNotification({
+                        token: partner.fcm_token,
+                        title: `📸 ${senderName} vừa đổi ảnh kỷ niệm đôi ta!`,
+                        body: 'Mở LOVE+ hoặc xem ngay trên Widget màn hình chính nhé 💕',
+                        data: {
+                            type: 'memory_photo_update',
+                            roomId: String(roomId),
+                            senderName: String(senderName),
+                        },
+                    });
+                }
+            } catch (pushErr) {
+                logger.warn(`[Couple] Memory photo push failed: ${pushErr.message}`);
+            }
         }
 
         return res.json({
@@ -779,7 +941,7 @@ async function updateSecretLoveNote(req, res, next) {
                 );
                 if (partnerRes.rows.length) {
                     const partner = partnerRes.rows[0];
-                    if (!isUserOnline(partner.id) && partner.fcm_token) {
+                    if (partner.fcm_token) {
                         await sendPushNotification({
                             token: partner.fcm_token,
                             title: `💌 Bức thư tình bí mật từ ${authorName}!`,
@@ -805,7 +967,7 @@ async function updateSecretLoveNote(req, res, next) {
 }
 
 module.exports = {
-    getMyRoom, generateCode, joinWithCode, disconnect,
+    getMyRoom, generateCode, joinWithCode, disconnect, reconnect,
     getProgress,
     getMilestones, createMilestone, updateMilestone, deleteMilestone,
     sendHeartbeat, updateMemoryPhoto, updateStartDate, updateSecretLoveNote,

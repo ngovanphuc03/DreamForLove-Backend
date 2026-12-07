@@ -1,8 +1,8 @@
-const { query, transaction } = require('../config/database');
+const { query } = require('../config/database');
 const { v4: uuidv4 } = require('uuid');
 const { getIO } = require('../socket/socket.handler');
 const { sendPushNotification } = require('../config/firebase');
-const logger = require('../utils/logger');
+const logger = require('../config/logger');
 
 // ── Kho 100 câu hỏi tình yêu đôi lứa chọn lọc ──────────────────
 const ROMANTIC_QUESTIONS = [
@@ -71,8 +71,8 @@ async function getTodayQa(req, res, next) {
     try {
         const roomId = req.coupleRoom.id;
         const userId = req.dbUser.id;
-        const userAId = req.coupleRoom.userAId;
-        const userBId = req.coupleRoom.userBId;
+        const userAId = req.coupleRoom.user_a_id ?? req.coupleRoom.userAId;
+        const userBId = req.coupleRoom.user_b_id ?? req.coupleRoom.userBId;
         const todayStr = getVietnamDateString();
         const defaultQuestion = getQuestionForDate(todayStr);
 
@@ -131,8 +131,8 @@ async function submitAnswer(req, res, next) {
     try {
         const roomId = req.coupleRoom.id;
         const userId = req.dbUser.id;
-        const userAId = req.coupleRoom.userAId;
-        const userBId = req.coupleRoom.userBId;
+        const userAId = req.coupleRoom.user_a_id ?? req.coupleRoom.userAId;
+        const userBId = req.coupleRoom.user_b_id ?? req.coupleRoom.userBId;
         const { answer } = req.body;
 
         const sanitized = (typeof answer === 'string') ? answer.trim() : '';
@@ -266,7 +266,45 @@ async function submitAnswer(req, res, next) {
     }
 }
 
+// ── GET /api/couple/daily-qa/history ──────────────────────────
+async function getQaHistory(req, res, next) {
+    try {
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+        const limit = Math.min(60, Math.max(1, parseInt(req.query.limit, 10) || 30));
+
+        const result = await query(
+            `SELECT * FROM daily_couple_qa
+             WHERE couple_room_id = $1 AND is_unlocked = TRUE
+             ORDER BY qa_date DESC
+             LIMIT $2`,
+            [roomId, limit]
+        );
+
+        const entries = result.rows.map((row) => {
+            const isUserA = userId === row.user_a_id;
+            return {
+                id: row.id,
+                qa_date: row.qa_date,
+                question_text: row.question_text,
+                is_unlocked: true,
+                my_answered: true,
+                my_answer: isUserA ? row.user_a_answer : row.user_b_answer,
+                my_answered_at: isUserA ? row.user_a_answered_at : row.user_b_answered_at,
+                partner_answered: true,
+                partner_answer: isUserA ? row.user_b_answer : row.user_a_answer,
+                partner_answered_at: isUserA ? row.user_b_answered_at : row.user_a_answered_at,
+            };
+        });
+
+        res.json({ entries });
+    } catch (err) {
+        next(err);
+    }
+}
+
 module.exports = {
     getTodayQa,
+    getQaHistory,
     submitAnswer,
 };

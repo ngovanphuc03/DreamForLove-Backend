@@ -104,6 +104,16 @@ async function createDoodle(req, res, next) {
             return res.status(400).json({ error: 'strokes_data or image_base64 is required' });
         }
 
+        if (parent_doodle_id) {
+            const parentCheck = await query(
+                'SELECT 1 FROM love_doodles WHERE id = $1 AND couple_room_id = $2',
+                [parent_doodle_id, roomId]
+            );
+            if (!parentCheck.rows.length) {
+                return res.status(404).json({ error: 'Parent doodle not found in this room' });
+            }
+        }
+
         const strokesJson = typeof strokes_data === 'string'
             ? strokes_data
             : JSON.stringify(strokes_data || []);
@@ -130,7 +140,7 @@ async function createDoodle(req, res, next) {
         const io = getIO();
         if (io) {
             const eventName = is_chain ? 'doodle:chain_update' : 'doodle:new';
-            io.to(`room:${roomId}`).emit(eventName, {
+            io.to(`room:${roomId}`).except(`user:${senderId}`).emit(eventName, {
                 doodle: newDoodle,
                 senderId,
                 senderName,
@@ -138,10 +148,10 @@ async function createDoodle(req, res, next) {
             logger.info(`[Socket] Emitted ${eventName} to room:${roomId}`);
         }
 
-        // 2. Send push notification to partner in background
+        // 2. Send push notification to partner in background (correct getPartner(userId, roomId) + 2-arg sendPushNotification)
         (async () => {
             try {
-                const partner = await getPartner(roomId, senderId);
+                const partner = await getPartner(senderId, roomId);
                 if (partner && partner.fcm_token) {
                     const title = is_chain
                         ? `🎨 ${senderName} vừa vẽ tiếp vào bức tranh!`
@@ -150,15 +160,18 @@ async function createDoodle(req, res, next) {
                         ? 'Hai bạn vừa hoàn thành một bức tranh đồng sáng tác! Vào xem nhé 💕'
                         : 'Mở app để xem nét vẽ tay ngọt ngào ngay nào ✨';
 
-                    await sendPushNotification(
-                        partner.fcm_token,
-                        { title, body },
-                        {
+                    await sendPushNotification({
+                        token: partner.fcm_token,
+                        title,
+                        body,
+                        data: {
                             type: 'doodle',
                             doodleId: newDoodle.id,
                             roomId,
-                        }
-                    );
+                            senderName,
+                            isChain: String(Boolean(is_chain)),
+                        },
+                    });
                 }
             } catch (notifyErr) {
                 logger.warn(`[Doodle] Push notification error: ${notifyErr.message}`);
@@ -174,9 +187,42 @@ async function createDoodle(req, res, next) {
     }
 }
 
+/**
+ * DELETE /api/doodles/:id
+ * Remove a doodle belonging to the active couple room
+ */
+async function deleteDoodle(req, res, next) {
+    try {
+        const roomId = req.coupleRoom.id;
+        const senderId = req.dbUser?.id;
+        const { id } = req.params;
+        const result = await query(
+            'DELETE FROM love_doodles WHERE id = $1 AND couple_room_id = $2 RETURNING id',
+            [id, roomId]
+        );
+        if (!result.rows.length) {
+            return res.status(404).json({ error: 'Doodle not found' });
+        }
+
+        const io = getIO();
+        if (io) {
+            const target = senderId
+                ? io.to(`room:${roomId}`).except(`user:${senderId}`)
+                : io.to(`room:${roomId}`);
+            target.emit('doodle:deleted', { id, roomId });
+            logger.info(`[Socket] Emitted doodle:deleted (${id}) to room:${roomId}`);
+        }
+
+        res.json({ success: true, id });
+    } catch (err) {
+        next(err);
+    }
+}
+
 module.exports = {
     getLatestDoodle,
     getDoodleHistory,
     getDoodleById,
     createDoodle,
+    deleteDoodle,
 };
