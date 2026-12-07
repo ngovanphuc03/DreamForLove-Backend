@@ -186,6 +186,71 @@ function initSocket(io) {
             });
         });
 
+        // ── Events: Real-time Live Co-Draw Room (Presence, Cursor, Strokes, Undo, Clear) ──
+        socket.on('doodle:live_join', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const paperStyle = typeof payload?.paperStyle === 'string' ? payload.paperStyle.trim() : undefined;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_join', {
+                userId,
+                displayName: socket.dbUser.display_name || 'Người ấy',
+                ...(paperStyle ? { paperStyle } : {}),
+                joinedAt: new Date().toISOString(),
+            });
+        });
+
+        socket.on('doodle:live_leave', () => {
+            if (!socket.coupleRoomId) return;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_leave', {
+                userId,
+                displayName: socket.dbUser.display_name || 'Người ấy',
+            });
+        });
+
+        socket.on('doodle:live_cursor', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const x = Number(payload?.x);
+            const y = Number(payload?.y);
+            const active = payload?.active !== false;
+            if (active && (!Number.isFinite(x) || !Number.isFinite(y))) return;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_cursor', {
+                userId,
+                displayName: socket.dbUser.display_name || 'Người ấy',
+                x: active ? Math.max(0, Math.min(320, x)) : 0,
+                y: active ? Math.max(0, Math.min(320, y)) : 0,
+                colorValue: typeof payload?.colorValue === 'number' ? payload.colorValue : 0xFFFF2E6D,
+                active,
+            });
+        });
+
+        socket.on('doodle:live_stroke', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const rawStrokes = Array.isArray(payload?.strokes)
+                ? payload.strokes.slice(0, 16)
+                : (payload?.stroke && typeof payload.stroke === 'object' ? [payload.stroke] : []);
+            if (!rawStrokes.length) return;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_stroke', {
+                userId,
+                displayName: socket.dbUser.display_name || 'Người ấy',
+                strokes: rawStrokes,
+            });
+        });
+
+        socket.on('doodle:live_undo', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const groupId = typeof payload?.groupId === 'string' ? payload.groupId.slice(0, 64) : null;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_undo', {
+                userId,
+                ...(groupId ? { groupId } : {}),
+            });
+        });
+
+        socket.on('doodle:live_clear', () => {
+            if (!socket.coupleRoomId) return;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_clear', {
+                userId,
+            });
+        });
+
         // ── Event: food proposal / invitation ────────────────────────────────────
         socket.on('food:propose', async (payload = {}) => {
             if (!socket.coupleRoomId) return;

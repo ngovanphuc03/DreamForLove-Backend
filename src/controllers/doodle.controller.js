@@ -66,7 +66,7 @@ async function getDoodleHistory(req, res, next) {
         const total = parseInt(countResult.rows[0].count) || 0;
 
         const result = await query(
-            `SELECT id, couple_room_id, sender_id, sender_name, image_base64, is_chain, parent_doodle_id, paper_style, created_at 
+            `SELECT id, couple_room_id, sender_id, sender_name, image_base64, is_chain, is_secret, parent_doodle_id, paper_style, created_at 
              FROM love_doodles 
              WHERE couple_room_id = $1 
              ORDER BY created_at DESC 
@@ -121,7 +121,7 @@ async function createDoodle(req, res, next) {
         const roomId = req.coupleRoom.id;
         const senderId = req.dbUser.id;
         const senderName = req.dbUser.display_name || 'Người ấy';
-        const { strokes_data, image_base64, is_chain, parent_doodle_id, paper_style } = req.body;
+        const { strokes_data, image_base64, is_chain, is_secret, parent_doodle_id, paper_style } = req.body;
 
         if (!strokes_data && !image_base64) {
             return res.status(400).json({ error: 'strokes_data or image_base64 is required' });
@@ -178,8 +178,8 @@ async function createDoodle(req, res, next) {
 
         const result = await query(
             `INSERT INTO love_doodles 
-             (couple_room_id, sender_id, sender_name, strokes_data, image_base64, is_chain, parent_doodle_id, paper_style, created_at, updated_at)
-             VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, NOW(), NOW())
+             (couple_room_id, sender_id, sender_name, strokes_data, image_base64, is_chain, is_secret, parent_doodle_id, paper_style, created_at, updated_at)
+             VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, NOW(), NOW())
              RETURNING *`,
             [
                 roomId,
@@ -188,6 +188,7 @@ async function createDoodle(req, res, next) {
                 strokesJson,
                 image_base64 || null,
                 Boolean(is_chain),
+                Boolean(is_secret),
                 parent_doodle_id || null,
                 resolvedPaper,
             ]
@@ -212,12 +213,17 @@ async function createDoodle(req, res, next) {
             try {
                 const partner = await getPartner(senderId, roomId);
                 if (partner && partner.fcm_token) {
-                    const title = is_chain
-                        ? `🎨 ${senderName} vừa vẽ tiếp vào bức tranh!`
-                        : `🎨 Mảnh giấy vẽ mới từ ${senderName}!`;
-                    const body = is_chain
-                        ? 'Hai bạn vừa hoàn thành một bức tranh đồng sáng tác! Vào xem nhé 💕'
-                        : 'Mở app để xem nét vẽ tay ngọt ngào ngay nào ✨';
+                    const isSecretFlag = Boolean(is_secret);
+                    const title = isSecretFlag
+                        ? `🎁 ${senderName} gửi một bức vẽ bí mật!`
+                        : is_chain
+                            ? `🎨 ${senderName} vừa vẽ tiếp vào bức tranh!`
+                            : `🎨 Mảnh giấy vẽ mới từ ${senderName}!`;
+                    const body = isSecretFlag
+                        ? 'Mở LOVE+ và dùng ngón tay cào lớp nhũ để khám phá nhé ✨'
+                        : is_chain
+                            ? 'Hai bạn vừa hoàn thành một bức tranh đồng sáng tác! Vào xem nhé 💕'
+                            : 'Mở app để xem nét vẽ tay ngọt ngào ngay nào ✨';
 
                     await sendPushNotification({
                         token: partner.fcm_token,
@@ -229,6 +235,7 @@ async function createDoodle(req, res, next) {
                             roomId,
                             senderName,
                             isChain: String(Boolean(is_chain)),
+                            isSecret: String(isSecretFlag),
                         },
                     });
                 }

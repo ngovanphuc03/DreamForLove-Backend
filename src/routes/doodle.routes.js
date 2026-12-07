@@ -39,6 +39,7 @@ router.post(
         body('strokes_data').optional(),
         body('image_base64').optional().isString().isLength({ max: 2800000 }),
         body('is_chain').optional().isBoolean(),
+        body('is_secret').optional().isBoolean(),
         body('parent_doodle_id').optional({ nullable: true }).isUUID(),
         body('paper_style')
             .optional({ nullable: true })
