@@ -390,6 +390,31 @@ function initSocket(io) {
 
         // ── Event: typing / heartbeat ping ──────────────────────────────────────
         socket.on('ping:partner', async (data) => {
+            // Auto-recover coupleRoomId if user paired after socket connected or reconnected
+            if (!socket.coupleRoomId) {
+                try {
+                    const roomLookup = await query(
+                        `SELECT id FROM couple_rooms
+                         WHERE status = 'active'
+                           AND (user_a_id = $1 OR user_b_id = $1)
+                         LIMIT 1`,
+                        [userId]
+                    );
+                    if (roomLookup.rows.length) {
+                        socket.coupleRoomId = roomLookup.rows[0].id;
+                        socket.join(`room:${socket.coupleRoomId}`);
+                        socketMeta.set(socket.id, {
+                            userId,
+                            coupleRoomId: socket.coupleRoomId,
+                            displayName: socket.dbUser.display_name,
+                        });
+                        logger.info(`[Socket] ping:partner auto-recovered room ${socket.coupleRoomId} for ${userId}`);
+                    }
+                } catch (err) {
+                    logger.error(`[Socket] ping:partner room recovery error: ${err.message}`);
+                }
+            }
+
             if (!socket.coupleRoomId) {
                 logger.warn(`[Socket] ping:partner from ${userId} ignored – no coupleRoomId`);
                 socket.emit('ping:sent', { delivered: false, reason: 'no_room' });
@@ -518,6 +543,8 @@ function initSocket(io) {
                             body: pushBody,
                             data: {
                                 type: pushDataType,
+                                displayName: socket.dbUser.display_name || 'Người ấy',
+                                senderName: socket.dbUser.display_name || 'Người ấy',
                                 ...(reactionEmoji ? { emoji: reactionEmoji } : {}),
                             },
                         });

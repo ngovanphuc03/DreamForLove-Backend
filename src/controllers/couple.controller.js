@@ -691,6 +691,8 @@ async function sendHeartbeat(req, res, next) {
                     body: pushBody,
                     data: {
                         type: pushDataType,
+                        displayName: req.dbUser.display_name || 'Người ấy',
+                        senderName: req.dbUser.display_name || 'Người ấy',
                         ...(reactionEmoji ? { emoji: reactionEmoji } : {}),
                     },
                 });

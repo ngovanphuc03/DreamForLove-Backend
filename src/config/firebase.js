@@ -72,11 +72,17 @@ async function sendPushNotification(arg1, arg2) {
     );
 
     const pushType = String(stringData.type || 'general').toLowerCase();
-    const isUrgentHeartbeat = pushType === 'heartbeat_ping' || pushType === 'warm_hug' || pushType === 'period_sos';
-    const collapseKey = isUrgentHeartbeat ? `love_${pushType}` : `love_update_${pushType}`;
+    const isUrgentHeartbeat =
+        pushType === 'heartbeat_ping' ||
+        pushType === 'warm_hug' ||
+        pushType === 'cardiac_surge' ||
+        pushType === 'partner_reaction' ||
+        pushType === 'period_sos';
+    const collapseKey = `love_update_${pushType}`;
     const channelId = 'heartbeat_channel';
 
     // AndroidConfig.ttl is in MILLISECONDS (86,400,000 ms = 24 hours)
+    // Omit collapseKey for urgent heartbeats so FCM never drops consecutive pulses in Doze mode.
     const primaryMessage = {
         token,
         notification: { title, body },
@@ -84,7 +90,7 @@ async function sendPushNotification(arg1, arg2) {
         android: {
             priority: 'high',
             ttl: 24 * 60 * 60 * 1000,
-            collapseKey,
+            ...(isUrgentHeartbeat ? {} : { collapseKey }),
             directBootOk: true,
             notification: {
                 channelId,
