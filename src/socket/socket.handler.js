@@ -7,6 +7,35 @@ const onlineUsers = new Map();
 const socketMeta = new Map(); // socketId -> { userId, coupleRoomId, displayName }
 const pingRateTracker = new Map();
 
+/// Stateful Live Co-Draw Rooms:
+/// roomId -> {
+///   participants: Map<socketId, { userId, displayName }>,
+///   paperStyle: string,
+///   parentDoodleId: string | null,
+///   backgroundPhotoBase64: string | null,
+///   gameMode: string | null,
+///   gameMeta: object | null,
+///   strokes: Array<object>,
+///   seqCounter: number,
+///   cleanupTimer: NodeJS.Timeout | null,
+/// }
+const liveDoodleRooms = new Map();
+
+const VALID_DOODLE_PAPERS = ['caroGrid', 'parchment', 'blushSakura', 'darkNeon', 'loveDots'];
+const VALID_LIVE_GAME_ACTIONS = new Set([
+    'start_prompt',
+    'start_guess',
+    'guess_attempt',
+    'reveal_guess',
+    'start_mystery_half',
+    'end_game',
+]);
+const MAX_LIVE_ROOM_STROKES = 1200;
+const MAX_LIVE_STROKE_BATCH = 64;
+const MAX_LIVE_CHUNK_POINTS = 120;
+const MAX_LIVE_PHOTO_CHARS = 750000;
+const LIVE_ROOM_GRACE_MS = 30 * 1000;
+
 const PING_RATE_WINDOW_MS = 60 * 1000;
 const PING_RATE_MAX_PER_WINDOW = 10;
 
@@ -16,6 +45,150 @@ let ioInstance = null;
 /// Returns the active Socket.io server instance (or null before init)
 function getIO() {
     return ioInstance;
+}
+
+/// Normalize Vietnamese text for accent- & case-insensitive Draw & Guess matching
+function normalizeVietnameseGuess(input) {
+    if (typeof input !== 'string') return '';
+    return input
+        .trim()
+        .toLowerCase()
+        .replace(/đ/g, 'd')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/// Build masked placeholder string for Draw & Guess (e.g. "Trà sữa" -> "_ _ _   _ _ _")
+function maskSecretWord(word) {
+    if (typeof word !== 'string') return '';
+    return word
+        .trim()
+        .normalize('NFC')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((part) => Array.from(part).map(() => '_').join(' '))
+        .join('   ');
+}
+
+/// Strip secretWord from Draw & Guess metadata for non-drawer users before reveal
+function sanitizeGameMetaForUser(gameMode, gameMeta, targetUserId) {
+    if (!gameMeta || typeof gameMeta !== 'object') return null;
+    if (gameMode !== 'guess') return { ...gameMeta };
+    const canSeeSecret =
+        Boolean(gameMeta.revealed) ||
+        Boolean(gameMeta.matched) ||
+        (targetUserId && gameMeta.drawerId === targetUserId);
+    if (canSeeSecret) {
+        return { ...gameMeta };
+    }
+    const { secretWord: _sw, word: _w, ...safeMeta } = gameMeta;
+    return safeMeta;
+}
+
+/// Deduplicated participant list (by userId) for snapshot/presence payloads
+function getUniqueLiveParticipants(room) {
+    if (!room) return [];
+    const byUser = new Map();
+    for (const p of room.participants.values()) {
+        if (p?.userId && !byUser.has(p.userId)) {
+            byUser.set(p.userId, {
+                userId: p.userId,
+                displayName: p.displayName || 'Người ấy',
+            });
+        }
+    }
+    return Array.from(byUser.values());
+}
+
+/// Get existing live doodle room or create a fresh one (cancelling pending grace cleanup)
+function getOrCreateLiveDoodleRoom(roomId, initOpts = {}) {
+    let room = liveDoodleRooms.get(roomId);
+    if (room) {
+        if (room.cleanupTimer) {
+            clearTimeout(room.cleanupTimer);
+            room.cleanupTimer = null;
+        }
+        return room;
+    }
+    room = {
+        participants: new Map(),
+        paperStyle: VALID_DOODLE_PAPERS.includes(initOpts.paperStyle) ? initOpts.paperStyle : 'caroGrid',
+        parentDoodleId:
+            typeof initOpts.parentDoodleId === 'string' && initOpts.parentDoodleId.trim()
+                ? initOpts.parentDoodleId.trim().slice(0, 64)
+                : null,
+        backgroundPhotoBase64: null,
+        gameMode:
+            typeof initOpts.gameMode === 'string' && initOpts.gameMode.trim()
+                ? initOpts.gameMode.trim().slice(0, 32)
+                : null,
+        gameMeta: null,
+        strokes: [],
+        seqCounter: 0,
+        cleanupTimer: null,
+    };
+    liveDoodleRooms.set(roomId, room);
+    return room;
+}
+
+/// Clear and remove a couple room's live doodle state (called when doodle is saved/committed)
+function clearLiveDoodleRoom(roomId) {
+    if (!roomId) return;
+    const room = liveDoodleRooms.get(roomId);
+    if (!room) return;
+    if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = null;
+    }
+    liveDoodleRooms.delete(roomId);
+}
+
+/// Remove a socket from a live doodle room, broadcast live_leave if user's last live socket left,
+/// and schedule 30s grace cleanup when the room becomes empty. Returns true if socket was present.
+function removeSocketFromLiveDoodleRoom(roomId, socketId, fallbackUserId = null, fallbackDisplayName = null) {
+    if (!roomId) return false;
+    const room = liveDoodleRooms.get(roomId);
+    if (!room) return false;
+    const participant = room.participants.get(socketId);
+    if (!participant) return false;
+
+    room.participants.delete(socketId);
+    const leftUserId = participant.userId || fallbackUserId;
+    const leftDisplayName = participant.displayName || fallbackDisplayName || 'Người ấy';
+
+    let userStillInRoom = false;
+    for (const p of room.participants.values()) {
+        if (p.userId === leftUserId) {
+            userStillInRoom = true;
+            break;
+        }
+    }
+
+    if (!userStillInRoom && leftUserId && ioInstance) {
+        ioInstance.to(`room:${roomId}`).except(`user:${leftUserId}`).emit('doodle:live_leave', {
+            userId: leftUserId,
+            displayName: leftDisplayName,
+        });
+    }
+
+    if (room.participants.size === 0) {
+        if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = setTimeout(() => {
+            const current = liveDoodleRooms.get(roomId);
+            if (current && current.participants.size === 0) {
+                liveDoodleRooms.delete(roomId);
+                logger.debug(`[Socket] Cleaned up idle live doodle room: ${roomId}`);
+            }
+        }, LIVE_ROOM_GRACE_MS);
+        if (typeof room.cleanupTimer.unref === 'function') {
+            room.cleanupTimer.unref();
+        }
+    }
+
+    return true;
 }
 
 function registerPingAndCheckLimit(userId) {
@@ -115,6 +288,12 @@ function initSocket(io) {
                     return socket.emit('error', { message: 'Not authorised for this room' });
                 }
                 if (socket.coupleRoomId && socket.coupleRoomId !== coupleRoomId) {
+                    removeSocketFromLiveDoodleRoom(
+                        socket.coupleRoomId,
+                        socket.id,
+                        userId,
+                        socket.dbUser.display_name
+                    );
                     socket.leave(`room:${socket.coupleRoomId}`);
                 }
                 socket.coupleRoomId = coupleRoomId;
@@ -176,8 +355,11 @@ function initSocket(io) {
             const paperStyle = typeof payload?.paperStyle === 'string'
                 ? payload.paperStyle.trim()
                 : '';
-            const VALID_PAPERS = ['caroGrid', 'parchment', 'blushSakura', 'darkNeon', 'loveDots'];
-            if (!VALID_PAPERS.includes(paperStyle)) return;
+            if (!VALID_DOODLE_PAPERS.includes(paperStyle)) return;
+            const liveRoom = liveDoodleRooms.get(socket.coupleRoomId);
+            if (liveRoom) {
+                liveRoom.paperStyle = paperStyle;
+            }
             socket.to(`room:${socket.coupleRoomId}`).emit('doodle:paper_changed', {
                 userId,
                 displayName: socket.dbUser.display_name || 'Người ấy',
@@ -186,24 +368,119 @@ function initSocket(io) {
             });
         });
 
-        // ── Events: Real-time Live Co-Draw Room (Presence, Cursor, Strokes, Undo, Clear) ──
+        // ── Events: Stateful Real-time Live Co-Draw Room ─────────────────────────
         socket.on('doodle:live_join', (payload = {}) => {
             if (!socket.coupleRoomId) return;
-            const paperStyle = typeof payload?.paperStyle === 'string' ? payload.paperStyle.trim() : undefined;
-            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_join', {
+            const roomId = socket.coupleRoomId;
+            const displayName = socket.dbUser.display_name || 'Người ấy';
+            const reqPaperStyle =
+                typeof payload?.paperStyle === 'string' ? payload.paperStyle.trim() : '';
+            const reqParentDoodleId =
+                typeof payload?.parentDoodleId === 'string' && payload.parentDoodleId.trim()
+                    ? payload.parentDoodleId.trim().slice(0, 64)
+                    : null;
+            const reqGameMode =
+                typeof payload?.gameMode === 'string' && payload.gameMode.trim()
+                    ? payload.gameMode.trim().slice(0, 32)
+                    : null;
+
+            const room = getOrCreateLiveDoodleRoom(roomId, {
+                paperStyle: reqPaperStyle,
+                parentDoodleId: reqParentDoodleId,
+                gameMode: reqGameMode,
+            });
+
+            const hasActiveState =
+                room.participants.size > 0 ||
+                room.strokes.length > 0 ||
+                Boolean(room.backgroundPhotoBase64) ||
+                Boolean(room.gameMode && room.gameMode !== 'free');
+
+            if (!hasActiveState) {
+                if (VALID_DOODLE_PAPERS.includes(reqPaperStyle)) {
+                    room.paperStyle = reqPaperStyle;
+                }
+                if (payload && Object.prototype.hasOwnProperty.call(payload, 'parentDoodleId')) {
+                    room.parentDoodleId = reqParentDoodleId;
+                }
+                if (payload && Object.prototype.hasOwnProperty.call(payload, 'gameMode')) {
+                    room.gameMode = reqGameMode;
+                }
+            }
+
+            room.participants.set(socket.id, { userId, displayName });
+            const participants = getUniqueLiveParticipants(room);
+
+            // Notify partner that this user joined the live canvas
+            socket.to(`room:${roomId}`).emit('doodle:live_join', {
                 userId,
-                displayName: socket.dbUser.display_name || 'Người ấy',
-                ...(paperStyle ? { paperStyle } : {}),
+                displayName,
+                paperStyle: room.paperStyle,
+                parentDoodleId: room.parentDoodleId,
+                gameMode: room.gameMode,
+                participantsCount: participants.length,
                 joinedAt: new Date().toISOString(),
+            });
+
+            // Immediately deliver full room snapshot to the joining socket (late-join sync)
+            socket.emit('doodle:live_snapshot', {
+                participants,
+                participantsCount: participants.length,
+                paperStyle: room.paperStyle,
+                parentDoodleId: room.parentDoodleId,
+                backgroundPhotoBase64: room.backgroundPhotoBase64,
+                gameMode: room.gameMode,
+                gameMeta: sanitizeGameMetaForUser(room.gameMode, room.gameMeta, userId),
+                strokes: room.strokes,
+                seqCounter: room.seqCounter,
+            });
+        });
+
+        socket.on('doodle:live_presence_request', () => {
+            if (!socket.coupleRoomId) {
+                return socket.emit('doodle:live_presence', {
+                    partnerInLiveCanvas: false,
+                    partnerLiveName: null,
+                    paperStyle: null,
+                    parentDoodleId: null,
+                    gameMode: null,
+                });
+            }
+            const room = liveDoodleRooms.get(socket.coupleRoomId);
+            let partner = null;
+            if (room) {
+                for (const p of room.participants.values()) {
+                    if (p.userId !== userId) {
+                        partner = p;
+                        break;
+                    }
+                }
+            }
+            socket.emit('doodle:live_presence', {
+                partnerInLiveCanvas: Boolean(partner),
+                partnerLiveName: partner ? partner.displayName : null,
+                paperStyle: room ? room.paperStyle : null,
+                parentDoodleId: room ? room.parentDoodleId : null,
+                gameMode: room ? room.gameMode : null,
             });
         });
 
         socket.on('doodle:live_leave', () => {
             if (!socket.coupleRoomId) return;
-            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_leave', {
+            const displayName = socket.dbUser.display_name || 'Người ấy';
+            const wasTracked = removeSocketFromLiveDoodleRoom(
+                socket.coupleRoomId,
+                socket.id,
                 userId,
-                displayName: socket.dbUser.display_name || 'Người ấy',
-            });
+                displayName
+            );
+            if (!wasTracked) {
+                // Fallback emit in case room state was already cleared (e.g. right after commit)
+                socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_leave', {
+                    userId,
+                    displayName,
+                });
+            }
         });
 
         socket.on('doodle:live_cursor', (payload = {}) => {
@@ -222,33 +499,460 @@ function initSocket(io) {
             });
         });
 
-        socket.on('doodle:live_stroke', (payload = {}) => {
+        socket.on('doodle:live_stroke_chunk', (payload = {}) => {
             if (!socket.coupleRoomId) return;
-            const rawStrokes = Array.isArray(payload?.strokes)
-                ? payload.strokes.slice(0, 16)
-                : (payload?.stroke && typeof payload.stroke === 'object' ? [payload.stroke] : []);
-            if (!rawStrokes.length) return;
-            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_stroke', {
+            if (!Array.isArray(payload?.points) || payload.points.length === 0) return;
+
+            const points = payload.points
+                .slice(0, MAX_LIVE_CHUNK_POINTS)
+                .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+                .map((p) => ({
+                    x: Math.max(-1000, Math.min(1000, Number(p.x))),
+                    y: Math.max(-1000, Math.min(1000, Number(p.y))),
+                    t: Number.isFinite(Number(p.t)) ? Number(p.t) : 0,
+                }));
+            if (!points.length) return;
+
+            const strokeId =
+                typeof payload?.strokeId === 'string' ? payload.strokeId.trim().slice(0, 80) : '';
+            const colorValue =
+                typeof payload?.colorValue === 'number' ? payload.colorValue : 0xFFFF2E6D;
+            const rawWidth = Number(payload?.strokeWidth);
+            const strokeWidth = Number.isFinite(rawWidth)
+                ? Math.max(0.5, Math.min(64, rawWidth))
+                : 4.0;
+            const brushType =
+                typeof payload?.brushType === 'string' && payload.brushType.trim()
+                    ? payload.brushType.trim().slice(0, 24)
+                    : 'fine';
+
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_stroke_chunk', {
                 userId,
                 displayName: socket.dbUser.display_name || 'Người ấy',
-                strokes: rawStrokes,
+                strokeId,
+                points,
+                colorValue,
+                strokeWidth,
+                brushType,
+                isEraser: Boolean(payload?.isEraser),
+                mirrorMode: Boolean(payload?.mirrorMode),
             });
+        });
+
+        socket.on('doodle:live_stroke', (payload = {}, ack) => {
+            if (!socket.coupleRoomId) return;
+            const roomId = socket.coupleRoomId;
+            const displayName = socket.dbUser.display_name || 'Người ấy';
+            const rawStrokes = Array.isArray(payload?.strokes)
+                ? payload.strokes.slice(0, MAX_LIVE_STROKE_BATCH)
+                : (payload?.stroke && typeof payload.stroke === 'object' ? [payload.stroke] : []);
+            if (!rawStrokes.length) return;
+
+            const room = getOrCreateLiveDoodleRoom(roomId);
+            if (!room.participants.has(socket.id)) {
+                room.participants.set(socket.id, { userId, displayName });
+            }
+
+            const existingIds = new Set();
+            for (const s of room.strokes) {
+                if (s && typeof s.strokeId === 'string' && s.strokeId.length > 0) {
+                    existingIds.add(s.strokeId);
+                }
+            }
+
+            const acceptedStrokes = [];
+            for (const item of rawStrokes) {
+                if (!item || typeof item !== 'object') continue;
+                const strokeId =
+                    typeof item.strokeId === 'string' && item.strokeId.trim()
+                        ? item.strokeId.trim().slice(0, 80)
+                        : null;
+                if (strokeId && existingIds.has(strokeId)) {
+                    continue;
+                }
+                room.seqCounter += 1;
+                const normalizedStroke = {
+                    ...item,
+                    ...(strokeId ? { strokeId } : {}),
+                    seq: room.seqCounter,
+                    authorId: item.authorId || userId,
+                    authorName: item.authorName || displayName,
+                };
+                if (strokeId) {
+                    existingIds.add(strokeId);
+                }
+                room.strokes.push(normalizedStroke);
+                acceptedStrokes.push(normalizedStroke);
+            }
+
+            if (room.strokes.length > MAX_LIVE_ROOM_STROKES) {
+                room.strokes = room.strokes.slice(room.strokes.length - MAX_LIVE_ROOM_STROKES);
+            }
+
+            if (!acceptedStrokes.length) {
+                if (typeof ack === 'function') {
+                    ack({ ok: true, seqCounter: room.seqCounter, assigned: [] });
+                }
+                return;
+            }
+
+            socket.to(`room:${roomId}`).emit('doodle:live_stroke', {
+                userId,
+                displayName,
+                strokes: acceptedStrokes,
+                seqCounter: room.seqCounter,
+            });
+
+            const assigned = acceptedStrokes.map((s) => ({
+                strokeId: s.strokeId || null,
+                groupId: s.groupId || null,
+                seq: s.seq,
+            }));
+
+            socket.emit('doodle:live_stroke_ack', {
+                seqCounter: room.seqCounter,
+                assigned,
+            });
+
+            if (typeof ack === 'function') {
+                ack({ ok: true, seqCounter: room.seqCounter, assigned });
+            }
         });
 
         socket.on('doodle:live_undo', (payload = {}) => {
             if (!socket.coupleRoomId) return;
-            const groupId = typeof payload?.groupId === 'string' ? payload.groupId.slice(0, 64) : null;
-            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_undo', {
+            const roomId = socket.coupleRoomId;
+            const displayName = socket.dbUser.display_name || 'Người ấy';
+            const groupId =
+                typeof payload?.groupId === 'string' && payload.groupId.trim()
+                    ? payload.groupId.trim().slice(0, 64)
+                    : null;
+
+            const room = liveDoodleRooms.get(roomId);
+            if (room && room.strokes.length > 0) {
+                if (groupId) {
+                    room.strokes = room.strokes.filter(
+                        (s) => !(s && s.groupId === groupId && (!s.authorId || s.authorId === userId))
+                    );
+                } else {
+                    let lastIdx = -1;
+                    for (let i = room.strokes.length - 1; i >= 0; i--) {
+                        if (room.strokes[i]?.authorId === userId) {
+                            lastIdx = i;
+                            break;
+                        }
+                    }
+                    if (lastIdx >= 0) {
+                        const targetGroup = room.strokes[lastIdx]?.groupId;
+                        if (targetGroup) {
+                            room.strokes = room.strokes.filter(
+                                (s) => !(s && s.groupId === targetGroup && s.authorId === userId)
+                            );
+                        } else {
+                            room.strokes.splice(lastIdx, 1);
+                        }
+                    }
+                }
+            }
+
+            socket.to(`room:${roomId}`).emit('doodle:live_undo', {
                 userId,
+                displayName,
                 ...(groupId ? { groupId } : {}),
             });
         });
 
-        socket.on('doodle:live_clear', () => {
+        socket.on('doodle:live_clear', (payload = {}) => {
             if (!socket.coupleRoomId) return;
-            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_clear', {
+            const roomId = socket.coupleRoomId;
+            const displayName = socket.dbUser.display_name || 'Người ấy';
+            const scope = payload?.scope === 'all' ? 'all' : 'mine';
+
+            const room = liveDoodleRooms.get(roomId);
+            if (room) {
+                if (scope === 'all') {
+                    room.strokes = [];
+                } else {
+                    room.strokes = room.strokes.filter((s) => s?.authorId !== userId);
+                }
+            }
+
+            socket.to(`room:${roomId}`).emit('doodle:live_clear', {
                 userId,
+                displayName,
+                scope,
             });
+        });
+
+        socket.on('doodle:live_photo', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const roomId = socket.coupleRoomId;
+            const displayName = socket.dbUser.display_name || 'Người ấy';
+            const rawPhoto =
+                payload && Object.prototype.hasOwnProperty.call(payload, 'backgroundPhotoBase64')
+                    ? payload.backgroundPhotoBase64
+                    : (payload?.photoBase64 ?? null);
+
+            let normalizedPhoto = null;
+            if (rawPhoto !== null && rawPhoto !== undefined && rawPhoto !== '') {
+                if (typeof rawPhoto !== 'string') {
+                    return socket.emit('error', {
+                        message: 'backgroundPhotoBase64 must be a string or null',
+                        code: 'INVALID_PHOTO',
+                    });
+                }
+                if (rawPhoto.length > MAX_LIVE_PHOTO_CHARS) {
+                    return socket.emit('error', {
+                        message: 'Live doodle photo exceeds size limit',
+                        code: 'PHOTO_TOO_LARGE',
+                    });
+                }
+                normalizedPhoto = rawPhoto;
+            }
+
+            const room = getOrCreateLiveDoodleRoom(roomId);
+            room.backgroundPhotoBase64 = normalizedPhoto;
+
+            socket.to(`room:${roomId}`).emit('doodle:live_photo', {
+                userId,
+                displayName,
+                backgroundPhotoBase64: normalizedPhoto,
+            });
+        });
+
+        socket.on('doodle:live_cheer', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const emoji = typeof payload?.emoji === 'string' ? payload.emoji.trim() : '';
+            if (!emoji || emoji.length > 12) return;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:live_cheer', {
+                userId,
+                displayName: socket.dbUser.display_name || 'Người ấy',
+                emoji,
+                sentAt: new Date().toISOString(),
+            });
+        });
+
+        socket.on('doodle:live_game', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const roomId = socket.coupleRoomId;
+            const displayName = socket.dbUser.display_name || 'Người ấy';
+            const action = typeof payload?.action === 'string' ? payload.action.trim() : '';
+            if (!VALID_LIVE_GAME_ACTIONS.has(action)) return;
+
+            const room = getOrCreateLiveDoodleRoom(roomId);
+            const nowIso = new Date().toISOString();
+
+            if (action === 'start_prompt') {
+                const rawPrompt = payload?.prompt ?? payload?.promptText ?? '';
+                const promptText = typeof rawPrompt === 'string' ? rawPrompt.trim().slice(0, 200) : '';
+                const rawDuration = Number(payload?.durationSec);
+                const durationSec = Number.isFinite(rawDuration)
+                    ? Math.max(10, Math.min(300, Math.round(rawDuration)))
+                    : 60;
+                const endsAt = new Date(Date.now() + durationSec * 1000).toISOString();
+
+                room.gameMode = 'prompt';
+                room.gameMeta = {
+                    action: 'start_prompt',
+                    prompt: promptText,
+                    promptText,
+                    durationSec,
+                    startedAt: nowIso,
+                    endsAt,
+                    starterId: userId,
+                    starterName: displayName,
+                };
+
+                io.to(`room:${roomId}`).emit('doodle:live_game', {
+                    action: 'start_prompt',
+                    gameMode: 'prompt',
+                    userId,
+                    displayName,
+                    prompt: promptText,
+                    durationSec,
+                    startedAt: nowIso,
+                    endsAt,
+                    gameMeta: { ...room.gameMeta },
+                });
+                return;
+            }
+
+            if (action === 'start_guess') {
+                const rawWord = payload?.secretWord ?? payload?.word ?? '';
+                const secretWord = typeof rawWord === 'string' ? rawWord.trim().slice(0, 64) : '';
+                if (!secretWord) return;
+                const rawHint = payload?.hint ?? payload?.category ?? '';
+                const hint = typeof rawHint === 'string' ? rawHint.trim().slice(0, 80) : '';
+                const rawDuration = Number(payload?.durationSec);
+                const durationSec = Number.isFinite(rawDuration)
+                    ? Math.max(15, Math.min(180, Math.round(rawDuration)))
+                    : 45;
+                const endsAt = new Date(Date.now() + durationSec * 1000).toISOString();
+                const maskedWord = maskSecretWord(secretWord);
+                const wordLength = secretWord.normalize('NFC').replace(/\s+/g, '').length;
+
+                room.gameMode = 'guess';
+                room.gameMeta = {
+                    action: 'start_guess',
+                    drawerId: userId,
+                    drawerName: displayName,
+                    secretWord,
+                    hint,
+                    wordLength,
+                    maskedWord,
+                    durationSec,
+                    startedAt: nowIso,
+                    endsAt,
+                    revealed: false,
+                    matched: false,
+                    attempts: [],
+                };
+
+                // Send secretWord ONLY to the drawer socket
+                socket.emit('doodle:live_game', {
+                    action: 'start_guess',
+                    gameMode: 'guess',
+                    userId,
+                    displayName,
+                    drawerId: userId,
+                    drawerName: displayName,
+                    secretWord,
+                    hint,
+                    wordLength,
+                    maskedWord,
+                    durationSec,
+                    startedAt: nowIso,
+                    endsAt,
+                    gameMeta: { ...room.gameMeta },
+                });
+
+                // Send masked wordLength & hint (NEVER secretWord) to partner
+                const partnerMeta = sanitizeGameMetaForUser('guess', room.gameMeta, null);
+                socket.to(`room:${roomId}`).emit('doodle:live_game', {
+                    action: 'start_guess',
+                    gameMode: 'guess',
+                    userId,
+                    displayName,
+                    drawerId: userId,
+                    drawerName: displayName,
+                    hint,
+                    wordLength,
+                    maskedWord,
+                    durationSec,
+                    startedAt: nowIso,
+                    endsAt,
+                    gameMeta: partnerMeta,
+                });
+                return;
+            }
+
+            if (action === 'guess_attempt') {
+                const rawGuess = payload?.guessText ?? payload?.guess ?? payload?.text ?? '';
+                const guessText = typeof rawGuess === 'string' ? rawGuess.trim().slice(0, 80) : '';
+                if (!guessText) return;
+                if (room.gameMode !== 'guess' || !room.gameMeta?.secretWord) return;
+
+                const secretWord = room.gameMeta.secretWord;
+                const normGuess = normalizeVietnameseGuess(guessText);
+                const normSecret = normalizeVietnameseGuess(secretWord);
+                const matched = normGuess.length > 0 && normGuess === normSecret;
+
+                const attempts = Array.isArray(room.gameMeta.attempts) ? room.gameMeta.attempts : [];
+                attempts.push({
+                    guesserId: userId,
+                    guesserName: displayName,
+                    guessText,
+                    matched,
+                    at: nowIso,
+                });
+                room.gameMeta.attempts = attempts.slice(-50);
+
+                if (matched) {
+                    room.gameMeta.matched = true;
+                    room.gameMeta.revealed = true;
+                    room.gameMeta.winnerId = userId;
+                    room.gameMeta.winnerName = displayName;
+                }
+
+                io.to(`room:${roomId}`).emit('doodle:live_game', {
+                    action: 'guess_result',
+                    gameMode: 'guess',
+                    userId,
+                    displayName,
+                    matched,
+                    guessText,
+                    guesserId: userId,
+                    guesserName: displayName,
+                    ...(matched ? { word: secretWord } : {}),
+                    gameMeta: matched
+                        ? { ...room.gameMeta }
+                        : sanitizeGameMetaForUser('guess', room.gameMeta, null),
+                });
+                return;
+            }
+
+            if (action === 'reveal_guess') {
+                if (room.gameMode !== 'guess' || !room.gameMeta?.secretWord) return;
+                room.gameMeta.revealed = true;
+                io.to(`room:${roomId}`).emit('doodle:live_game', {
+                    action: 'reveal_guess',
+                    gameMode: 'guess',
+                    userId,
+                    displayName,
+                    word: room.gameMeta.secretWord,
+                    secretWord: room.gameMeta.secretWord,
+                    gameMeta: { ...room.gameMeta },
+                });
+                return;
+            }
+
+            if (action === 'start_mystery_half') {
+                const stage =
+                    typeof payload?.stage === 'string' && payload.stage.trim()
+                        ? payload.stage.trim().slice(0, 32)
+                        : 'top_drawing';
+                const folded = payload?.folded !== false;
+                const rawFoldY = Number(payload?.foldY);
+                const foldY = Number.isFinite(rawFoldY) ? Math.max(40, Math.min(280, rawFoldY)) : 160;
+                const prompt =
+                    typeof payload?.prompt === 'string' ? payload.prompt.trim().slice(0, 120) : '';
+
+                room.gameMode = 'mystery_half';
+                room.gameMeta = {
+                    action: 'start_mystery_half',
+                    starterId: userId,
+                    starterName: displayName,
+                    stage,
+                    folded,
+                    foldY,
+                    ...(prompt ? { prompt } : {}),
+                    startedAt: nowIso,
+                };
+
+                io.to(`room:${roomId}`).emit('doodle:live_game', {
+                    action: 'start_mystery_half',
+                    gameMode: 'mystery_half',
+                    userId,
+                    displayName,
+                    gameMeta: { ...room.gameMeta },
+                });
+                return;
+            }
+
+            if (action === 'end_game') {
+                const previousGameMode = room.gameMode;
+                room.gameMode = null;
+                room.gameMeta = null;
+
+                io.to(`room:${roomId}`).emit('doodle:live_game', {
+                    action: 'end_game',
+                    gameMode: null,
+                    previousGameMode,
+                    userId,
+                    displayName,
+                    gameMeta: null,
+                });
+            }
         });
 
         // ── Event: food proposal / invitation ────────────────────────────────────
@@ -647,6 +1351,22 @@ function initSocket(io) {
         // ── Disconnect ───────────────────────────────────────────────────────────
         socket.on('disconnect', () => {
             logger.info(`[Socket] User disconnected: ${userId} (${socket.id})`);
+            // Ensure live doodle presence is always cleaned up on abrupt disconnect (fixes Ghost Online)
+            if (socket.coupleRoomId) {
+                removeSocketFromLiveDoodleRoom(
+                    socket.coupleRoomId,
+                    socket.id,
+                    userId,
+                    socket.dbUser.display_name
+                );
+            } else {
+                for (const [rId, room] of liveDoodleRooms.entries()) {
+                    if (room.participants.has(socket.id)) {
+                        removeSocketFromLiveDoodleRoom(rId, socket.id, userId, socket.dbUser.display_name);
+                    }
+                }
+            }
+
             socketMeta.delete(socket.id);
             const sockets = onlineUsers.get(userId);
             if (sockets) {
@@ -698,6 +1418,25 @@ setInterval(() => {
         }
     }
 
+    // Sweep zombie sockets out of stateful live doodle rooms as well
+    for (const [roomId, room] of liveDoodleRooms.entries()) {
+        const deadEntries = [];
+        for (const [socketId, participant] of room.participants.entries()) {
+            if (!ioInstance.sockets.sockets.has(socketId)) {
+                deadEntries.push({ socketId, participant });
+            }
+        }
+        for (const { socketId, participant } of deadEntries) {
+            removeSocketFromLiveDoodleRoom(
+                roomId,
+                socketId,
+                participant?.userId,
+                participant?.displayName
+            );
+            cleaned++;
+        }
+    }
+
     for (const [userId, stat] of pingRateTracker.entries()) {
         if (now - stat.windowStart >= PING_RATE_WINDOW_MS * 2) {
             pingRateTracker.delete(userId);
@@ -709,4 +1448,4 @@ setInterval(() => {
     }
 }, 15000); // 15 seconds
 
-module.exports = { initSocket, isUserOnline, getIO };
+module.exports = { initSocket, isUserOnline, getIO, clearLiveDoodleRoom };
