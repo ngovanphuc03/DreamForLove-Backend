@@ -170,6 +170,22 @@ function initSocket(io) {
             socket.to(`room:${socket.coupleRoomId}`).emit('food:sync', { action, item });
         });
 
+        // ── Event: live doodle paper selection sync between partners ─────────────
+        socket.on('doodle:paper_changed', (payload = {}) => {
+            if (!socket.coupleRoomId) return;
+            const paperStyle = typeof payload?.paperStyle === 'string'
+                ? payload.paperStyle.trim()
+                : '';
+            const VALID_PAPERS = ['caroGrid', 'parchment', 'blushSakura', 'darkNeon', 'loveDots'];
+            if (!VALID_PAPERS.includes(paperStyle)) return;
+            socket.to(`room:${socket.coupleRoomId}`).emit('doodle:paper_changed', {
+                userId,
+                displayName: socket.dbUser.display_name || 'Người ấy',
+                paperStyle,
+                updatedAt: new Date().toISOString(),
+            });
+        });
+
         // ── Event: food proposal / invitation ────────────────────────────────────
         socket.on('food:propose', async (payload = {}) => {
             if (!socket.coupleRoomId) return;

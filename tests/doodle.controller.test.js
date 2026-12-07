@@ -183,6 +183,26 @@ describe('Doodle Controller', () => {
 
             expect(res.status).toHaveBeenCalledWith(413);
         });
+
+        it('should persist explicit paper_style on created doodle', async () => {
+            const created = { id: 'd-paper', paper_style: 'darkNeon', strokes_data: [] };
+            mockQuery.mockResolvedValueOnce({ rows: [created] });
+
+            const req = mockReq({
+                body: {
+                    strokes_data: [{ points: [{ x: 10, y: 10, t: 0 }] }],
+                    image_base64: 'abc',
+                    paper_style: 'darkNeon',
+                },
+            });
+            const res = mockRes();
+            const next = mockNext();
+
+            await createDoodle(req, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(201);
+            expect(mockQuery.mock.calls[0][1][7]).toBe('darkNeon');
+        });
     });
 
     describe('DELETE /api/doodles/:id', () => {

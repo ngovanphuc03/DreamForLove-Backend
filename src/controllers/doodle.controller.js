@@ -4,6 +4,29 @@ const logger = require('../config/logger');
 const { getPartner } = require('../services/partner.service');
 const { sendPushNotification } = require('../config/firebase');
 
+const VALID_PAPER_STYLES = new Set([
+    'caroGrid',
+    'parchment',
+    'blushSakura',
+    'darkNeon',
+    'loveDots',
+]);
+
+function resolvePaperStyle(rawPaperStyle, parsedStrokes) {
+    if (typeof rawPaperStyle === 'string' && VALID_PAPER_STYLES.has(rawPaperStyle)) {
+        return rawPaperStyle;
+    }
+    if (Array.isArray(parsedStrokes)) {
+        for (let i = parsedStrokes.length - 1; i >= 0; i--) {
+            const candidate = parsedStrokes[i]?.paperStyle || parsedStrokes[i]?.paper_style;
+            if (typeof candidate === 'string' && VALID_PAPER_STYLES.has(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return 'caroGrid';
+}
+
 /**
  * GET /api/doodles/latest
  * Get the most recent doodle for the couple room
@@ -43,7 +66,7 @@ async function getDoodleHistory(req, res, next) {
         const total = parseInt(countResult.rows[0].count) || 0;
 
         const result = await query(
-            `SELECT id, couple_room_id, sender_id, sender_name, image_base64, is_chain, parent_doodle_id, created_at 
+            `SELECT id, couple_room_id, sender_id, sender_name, image_base64, is_chain, parent_doodle_id, paper_style, created_at 
              FROM love_doodles 
              WHERE couple_room_id = $1 
              ORDER BY created_at DESC 
@@ -98,7 +121,7 @@ async function createDoodle(req, res, next) {
         const roomId = req.coupleRoom.id;
         const senderId = req.dbUser.id;
         const senderName = req.dbUser.display_name || 'Người ấy';
-        const { strokes_data, image_base64, is_chain, parent_doodle_id } = req.body;
+        const { strokes_data, image_base64, is_chain, parent_doodle_id, paper_style } = req.body;
 
         if (!strokes_data && !image_base64) {
             return res.status(400).json({ error: 'strokes_data or image_base64 is required' });
@@ -151,11 +174,12 @@ async function createDoodle(req, res, next) {
         }
 
         const strokesJson = JSON.stringify(parsedStrokes);
+        const resolvedPaper = resolvePaperStyle(paper_style, parsedStrokes);
 
         const result = await query(
             `INSERT INTO love_doodles 
-             (couple_room_id, sender_id, sender_name, strokes_data, image_base64, is_chain, parent_doodle_id, created_at, updated_at)
-             VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, NOW(), NOW())
+             (couple_room_id, sender_id, sender_name, strokes_data, image_base64, is_chain, parent_doodle_id, paper_style, created_at, updated_at)
+             VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, NOW(), NOW())
              RETURNING *`,
             [
                 roomId,
@@ -165,6 +189,7 @@ async function createDoodle(req, res, next) {
                 image_base64 || null,
                 Boolean(is_chain),
                 parent_doodle_id || null,
+                resolvedPaper,
             ]
         );
 
