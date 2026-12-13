@@ -219,8 +219,8 @@ describe('Trip Controller', () => {
                 .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Đà Lạt 3N2Đ' }] })
                 .mockResolvedValueOnce({
                     rows: [
-                        { id: 'user-a', display_name: 'Phúc', avatar_url: null },
-                        { id: 'user-b', display_name: 'Linh', avatar_url: null },
+                        { id: 'user-a', display_name: 'Phúc', photo_url: null },
+                        { id: 'user-b', display_name: 'Linh', photo_url: null },
                     ],
                 })
                 .mockResolvedValueOnce({

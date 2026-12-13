@@ -117,7 +117,7 @@ async function getStudio(req, res, next) {
 
         const [membersRes, itineraryRes, expensesRes, bookingsRes] = await Promise.all([
             query(
-                `SELECT id, display_name, avatar_url
+                `SELECT id, display_name, photo_url
                  FROM users
                  WHERE id = ANY($1::uuid[])`,
                 [[room.user_a_id, room.user_b_id].filter(Boolean)]
@@ -166,8 +166,8 @@ async function getStudio(req, res, next) {
                 user_b_id: room.user_b_id,
                 user_a_name: userA?.display_name || 'Người A',
                 user_b_name: userB?.display_name || 'Người B',
-                user_a_avatar: userA?.avatar_url || null,
-                user_b_avatar: userB?.avatar_url || null,
+                user_a_avatar: userA?.photo_url || null,
+                user_b_avatar: userB?.photo_url || null,
             },
             itinerary_items: itineraryItems,
             expenses: expensesRes.rows,
