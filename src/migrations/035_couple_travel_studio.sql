@@ -9,7 +9,7 @@ ALTER TABLE trip_plans ADD COLUMN IF NOT EXISTS fund_enabled BOOLEAN NOT NULL DE
 ALTER TABLE trip_plans ADD COLUMN IF NOT EXISTS shared_fund_a BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE trip_plans ADD COLUMN IF NOT EXISTS shared_fund_b BIGINT NOT NULL DEFAULT 0;
 
--- 2. Multi-day itinerary stops (day_index = 0 => Idea Pool; >= 1 => Day 1..N)
+-- 2. Multi-day itinerary stops (day_index = 0 means Idea Pool, >= 1 means Day 1..N)
 CREATE TABLE IF NOT EXISTS trip_itinerary_items (
     id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     trip_id         UUID NOT NULL REFERENCES trip_plans(id) ON DELETE CASCADE,

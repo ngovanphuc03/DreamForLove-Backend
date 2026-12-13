@@ -161,9 +161,65 @@ function splitStatements(sql) {
     const stmts = [];
     let buf = '';
     let dollarTag = null;
+    let inSingleQuote = false;
+    let inLineComment = false;
+    let inBlockComment = false;
     let i = 0;
     while (i < sql.length) {
-        if (sql[i] === '$') {
+        const ch = sql[i];
+        const next = sql[i + 1];
+
+        if (inLineComment) {
+            buf += ch;
+            if (ch === '\n') inLineComment = false;
+            i++;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch === '*' && next === '/') {
+                buf += '*/';
+                inBlockComment = false;
+                i += 2;
+                continue;
+            }
+            buf += ch;
+            i++;
+            continue;
+        }
+        if (inSingleQuote) {
+            if (ch === "'" && next === "'") {
+                buf += "''";
+                i += 2;
+                continue;
+            }
+            if (ch === "'") inSingleQuote = false;
+            buf += ch;
+            i++;
+            continue;
+        }
+
+        if (dollarTag === null) {
+            if (ch === '-' && next === '-') {
+                buf += '--';
+                inLineComment = true;
+                i += 2;
+                continue;
+            }
+            if (ch === '/' && next === '*') {
+                buf += '/*';
+                inBlockComment = true;
+                i += 2;
+                continue;
+            }
+            if (ch === "'") {
+                buf += ch;
+                inSingleQuote = true;
+                i++;
+                continue;
+            }
+        }
+
+        if (ch === '$') {
             const m = sql.slice(i).match(/^\$([A-Za-z_]*)\$/);
             if (m) {
                 const tag = m[0];
@@ -174,7 +230,7 @@ function splitStatements(sql) {
                 continue;
             }
         }
-        if (dollarTag === null && sql[i] === ';') {
+        if (dollarTag === null && ch === ';') {
             const stmt = buf.trim();
             const hasSQL = stmt.split('\n').some(
                 l => l.trim().length > 0 && !l.trim().startsWith('--'));
