@@ -13,8 +13,41 @@ const VALID_ITINERARY_STATUSES = new Set(['planned', 'checked_in', 'skipped']);
 const VALID_EXPENSE_CATEGORIES = new Set([
     'hotel', 'food', 'transport', 'activity', 'shopping', 'other',
 ]);
-const VALID_SPLIT_MODES = new Set(['shared_fund', 'equal', 'treat', 'settlement']);
+const VALID_SPLIT_MODES = new Set([
+    'shared_fund', 'equal', 'custom_ratio', 'treat', 'reimburse', 'settlement',
+]);
+const VALID_CURRENCIES = new Set(['VND', 'THB', 'JPY', 'KRW', 'SGD', 'TWD', 'USD']);
+const VALID_BOOKING_TYPES = new Set([
+    'flight', 'transport', 'hotel', 'ticket', 'rental', 'other',
+]);
+const VALID_PAYMENT_STATUSES = new Set(['booked', 'deposit', 'paid']);
 const VALID_REACTIONS = new Set(['❤️', '🥹', '🫶', '🙏', '✨']);
+const MAX_IMAGE_BASE64_LENGTH = 2_600_000; // ~2MB base64 cap
+
+function sanitizeBase64Image(raw) {
+    if (raw === null || raw === '') return null;
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (trimmed.length > MAX_IMAGE_BASE64_LENGTH) {
+        return '__TOO_LARGE__';
+    }
+    return trimmed;
+}
+
+function parsePositiveNumber(val, fallback = 1) {
+    if (val === null || val === undefined || val === '') return fallback;
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.min(n, 10_000_000);
+}
+
+function parseRatioPct(val, fallback = 50) {
+    if (val === null || val === undefined || val === '') return fallback;
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(100, n));
+}
 
 function sanitizeItineraryForViewer(item, viewerUserId) {
     if (!item) return item;
@@ -82,7 +115,7 @@ async function getStudio(req, res, next) {
             return res.status(404).json({ error: 'Trip plan not found' });
         }
 
-        const [membersRes, itineraryRes, expensesRes] = await Promise.all([
+        const [membersRes, itineraryRes, expensesRes, bookingsRes] = await Promise.all([
             query(
                 `SELECT id, display_name, avatar_url
                  FROM users
@@ -108,6 +141,14 @@ async function getStudio(req, res, next) {
                  ORDER BY COALESCE(te.expense_date, te.created_at::date) DESC, te.created_at DESC`,
                 [tripId, room.id]
             ),
+            query(
+                `SELECT tb.*, u.display_name AS added_by_name
+                 FROM trip_bookings tb
+                 JOIN users u ON tb.added_by = u.id
+                 WHERE tb.trip_id = $1 AND tb.couple_room_id = $2 AND tb.is_deleted = FALSE
+                 ORDER BY tb.start_datetime ASC NULLS LAST, tb.created_at DESC`,
+                [tripId, room.id]
+            ),
         ]);
 
         const membersMap = new Map(membersRes.rows.map((m) => [m.id, m]));
@@ -130,6 +171,7 @@ async function getStudio(req, res, next) {
             },
             itinerary_items: itineraryItems,
             expenses: expensesRes.rows,
+            bookings: bookingsRes.rows,
         });
     } catch (err) {
         next(err);
@@ -150,6 +192,15 @@ async function updateBudget(req, res, next) {
         const hasFundEnabled = Object.prototype.hasOwnProperty.call(body, 'fund_enabled');
         const hasFundA = Object.prototype.hasOwnProperty.call(body, 'shared_fund_a');
         const hasFundB = Object.prototype.hasOwnProperty.call(body, 'shared_fund_b');
+        const hasCurrency = Object.prototype.hasOwnProperty.call(body, 'currency');
+        const hasExchangeRate = Object.prototype.hasOwnProperty.call(body, 'exchange_rate');
+        const hasSplitRatio = Object.prototype.hasOwnProperty.call(body, 'default_split_ratio_a');
+        const hasCover = Object.prototype.hasOwnProperty.call(body, 'cover_image_base64');
+
+        const coverImg = hasCover ? sanitizeBase64Image(body.cover_image_base64) : undefined;
+        if (coverImg === '__TOO_LARGE__') {
+            return res.status(413).json({ error: 'Ảnh bìa quá lớn (tối đa 2MB)' });
+        }
 
         const vibe = VALID_VIBES.has(body.travel_vibe) ? body.travel_vibe : 'city';
         const budgetVal = hasBudget
@@ -157,16 +208,27 @@ async function updateBudget(req, res, next) {
             : null;
         const fundAVal = hasFundA ? (parseNonNegBigInt(body.shared_fund_a) ?? 0) : null;
         const fundBVal = hasFundB ? (parseNonNegBigInt(body.shared_fund_b) ?? 0) : null;
+        const currencyVal = hasCurrency && VALID_CURRENCIES.has(String(body.currency).toUpperCase())
+            ? String(body.currency).toUpperCase()
+            : 'VND';
+        const exchangeRateVal = hasExchangeRate
+            ? parsePositiveNumber(body.exchange_rate, 1)
+            : (currencyVal === 'VND' ? 1 : null);
+        const splitRatioVal = hasSplitRatio ? parseRatioPct(body.default_split_ratio_a, 50) : null;
 
         const result = await query(
             `UPDATE trip_plans tp
-             SET end_date      = CASE WHEN $3 THEN $4::date ELSE tp.end_date END,
-                 travel_vibe   = CASE WHEN $5 THEN $6 ELSE tp.travel_vibe END,
-                 budget_target = CASE WHEN $7 THEN $8::bigint ELSE tp.budget_target END,
-                 fund_enabled  = CASE WHEN $9 THEN $10::boolean ELSE tp.fund_enabled END,
-                 shared_fund_a = CASE WHEN $11 THEN $12::bigint ELSE tp.shared_fund_a END,
-                 shared_fund_b = CASE WHEN $13 THEN $14::bigint ELSE tp.shared_fund_b END,
-                 updated_at    = NOW()
+             SET end_date              = CASE WHEN $3 THEN $4::date ELSE tp.end_date END,
+                 travel_vibe           = CASE WHEN $5 THEN $6 ELSE tp.travel_vibe END,
+                 budget_target         = CASE WHEN $7 THEN $8::bigint ELSE tp.budget_target END,
+                 fund_enabled          = CASE WHEN $9 THEN $10::boolean ELSE tp.fund_enabled END,
+                 shared_fund_a         = CASE WHEN $11 THEN $12::bigint ELSE tp.shared_fund_a END,
+                 shared_fund_b         = CASE WHEN $13 THEN $14::bigint ELSE tp.shared_fund_b END,
+                 currency              = CASE WHEN $15 THEN $16 ELSE tp.currency END,
+                 exchange_rate         = CASE WHEN $17 THEN $18::numeric ELSE tp.exchange_rate END,
+                 default_split_ratio_a = CASE WHEN $19 THEN $20::smallint ELSE tp.default_split_ratio_a END,
+                 cover_image_base64    = CASE WHEN $21 THEN $22 ELSE tp.cover_image_base64 END,
+                 updated_at            = NOW()
              FROM users u
              WHERE tp.id = $1 AND tp.couple_room_id = $2 AND tp.is_deleted = FALSE AND u.id = tp.added_by
              RETURNING tp.*, u.display_name AS added_by_name`,
@@ -179,6 +241,10 @@ async function updateBudget(req, res, next) {
                 hasFundEnabled, hasFundEnabled ? Boolean(body.fund_enabled) : null,
                 hasFundA, fundAVal,
                 hasFundB, fundBVal,
+                hasCurrency, hasCurrency ? currencyVal : null,
+                hasExchangeRate || (hasCurrency && currencyVal === 'VND'), exchangeRateVal ?? 1,
+                hasSplitRatio, splitRatioVal,
+                hasCover && coverImg !== undefined, coverImg ?? null,
             ]
         );
 
@@ -511,6 +577,23 @@ async function createExpense(req, res, next) {
 
         const splitMode = VALID_SPLIT_MODES.has(body.split_mode) ? body.split_mode : 'equal';
         const category = VALID_EXPENSE_CATEGORIES.has(body.category) ? body.category : 'food';
+        const currency = VALID_CURRENCIES.has(String(body.currency || 'VND').toUpperCase())
+            ? String(body.currency || 'VND').toUpperCase()
+            : 'VND';
+        const exchangeRate = currency === 'VND' ? 1 : parsePositiveNumber(body.exchange_rate, 1);
+        const rawOriginal = body.original_amount !== undefined && body.original_amount !== null && body.original_amount !== ''
+            ? Number(body.original_amount)
+            : null;
+        const originalAmount = rawOriginal !== null && Number.isFinite(rawOriginal) && rawOriginal > 0
+            ? rawOriginal
+            : null;
+        const userASharePct = parseRatioPct(body.user_a_share_pct, 50);
+        const receiptImg = Object.prototype.hasOwnProperty.call(body, 'receipt_image_base64')
+            ? sanitizeBase64Image(body.receipt_image_base64)
+            : null;
+        if (receiptImg === '__TOO_LARGE__') {
+            return res.status(413).json({ error: 'Ảnh hóa đơn quá lớn (tối đa 2MB)' });
+        }
 
         let paidBy = null;
         if (splitMode !== 'shared_fund') {
@@ -530,10 +613,11 @@ async function createExpense(req, res, next) {
             `WITH inserted AS (
                 INSERT INTO trip_expenses (
                     id, trip_id, couple_room_id, added_by, paid_by_user_id,
-                    itinerary_item_id, title, category, amount, split_mode,
-                    expense_date, day_index, note
+                    itinerary_item_id, title, category, amount, original_amount,
+                    currency, exchange_rate, split_mode, user_a_share_pct,
+                    expense_date, day_index, note, receipt_image_base64
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12, $13)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::date, $16, $17, $18)
                 RETURNING *
              )
              SELECT i.*,
@@ -552,10 +636,15 @@ async function createExpense(req, res, next) {
                 String(body.title || '').trim().slice(0, 160),
                 category,
                 amount,
+                originalAmount,
+                currency,
+                exchangeRate,
                 splitMode,
+                userASharePct,
                 body.expense_date || null,
                 dayIndex,
                 body.note ? String(body.note).trim().slice(0, 600) : null,
+                receiptImg || null,
             ]
         );
 
@@ -568,6 +657,303 @@ async function createExpense(req, res, next) {
         });
 
         res.status(201).json(expense);
+    } catch (err) {
+        next(err);
+    }
+}
+
+// PATCH /api/trips/:id/expenses/:expenseId
+async function updateExpense(req, res, next) {
+    try {
+        const { id: tripId, expenseId } = req.params;
+        const room = req.coupleRoom;
+        const userId = req.dbUser.id;
+        const body = req.body || {};
+
+        const existingRes = await query(
+            `SELECT * FROM trip_expenses
+             WHERE id = $1 AND trip_id = $2 AND couple_room_id = $3 AND is_deleted = FALSE`,
+            [expenseId, tripId, room.id]
+        );
+        if (!existingRes.rows.length) {
+            return res.status(404).json({ error: 'Expense not found' });
+        }
+        const existing = existingRes.rows[0];
+
+        const nextTitle = Object.prototype.hasOwnProperty.call(body, 'title')
+            ? String(body.title || '').trim().slice(0, 160) || existing.title
+            : existing.title;
+        const nextAmount = Object.prototype.hasOwnProperty.call(body, 'amount')
+            ? (parseNonNegBigInt(body.amount) || existing.amount)
+            : existing.amount;
+        const nextCategory = Object.prototype.hasOwnProperty.call(body, 'category') && VALID_EXPENSE_CATEGORIES.has(body.category)
+            ? body.category
+            : existing.category;
+        const nextSplitMode = Object.prototype.hasOwnProperty.call(body, 'split_mode') && VALID_SPLIT_MODES.has(body.split_mode)
+            ? body.split_mode
+            : existing.split_mode;
+        const nextCurrency = Object.prototype.hasOwnProperty.call(body, 'currency') && VALID_CURRENCIES.has(String(body.currency).toUpperCase())
+            ? String(body.currency).toUpperCase()
+            : existing.currency;
+        const nextRate = nextCurrency === 'VND'
+            ? 1
+            : (Object.prototype.hasOwnProperty.call(body, 'exchange_rate')
+                ? parsePositiveNumber(body.exchange_rate, Number(existing.exchange_rate) || 1)
+                : Number(existing.exchange_rate) || 1);
+        const nextOriginal = Object.prototype.hasOwnProperty.call(body, 'original_amount')
+            ? (body.original_amount === null || body.original_amount === '' ? null : Number(body.original_amount))
+            : existing.original_amount;
+        const nextRatio = Object.prototype.hasOwnProperty.call(body, 'user_a_share_pct')
+            ? parseRatioPct(body.user_a_share_pct, existing.user_a_share_pct ?? 50)
+            : (existing.user_a_share_pct ?? 50);
+        const nextNote = Object.prototype.hasOwnProperty.call(body, 'note')
+            ? (body.note ? String(body.note).trim().slice(0, 600) : null)
+            : existing.note;
+
+        let nextPaidBy = existing.paid_by_user_id;
+        if (nextSplitMode === 'shared_fund') {
+            nextPaidBy = null;
+        } else if (Object.prototype.hasOwnProperty.call(body, 'paid_by_user_id')) {
+            const candidate = body.paid_by_user_id;
+            nextPaidBy = (candidate === room.user_a_id || candidate === room.user_b_id) ? candidate : userId;
+        } else if (!nextPaidBy) {
+            nextPaidBy = userId;
+        }
+
+        const hasReceipt = Object.prototype.hasOwnProperty.call(body, 'receipt_image_base64');
+        const nextReceipt = hasReceipt
+            ? sanitizeBase64Image(body.receipt_image_base64)
+            : existing.receipt_image_base64;
+        if (nextReceipt === '__TOO_LARGE__') {
+            return res.status(413).json({ error: 'Ảnh hóa đơn quá lớn (tối đa 2MB)' });
+        }
+
+        const updateRes = await query(
+            `WITH updated AS (
+                UPDATE trip_expenses
+                SET title                = $4,
+                    amount               = $5,
+                    category             = $6,
+                    split_mode           = $7,
+                    paid_by_user_id      = $8,
+                    currency             = $9,
+                    exchange_rate        = $10,
+                    original_amount      = $11,
+                    user_a_share_pct     = $12,
+                    note                 = $13,
+                    receipt_image_base64 = $14,
+                    updated_at           = NOW()
+                WHERE id = $1 AND trip_id = $2 AND couple_room_id = $3 AND is_deleted = FALSE
+                RETURNING *
+             )
+             SELECT up.*,
+                    u.display_name AS added_by_name,
+                    p.display_name AS paid_by_name
+             FROM updated up
+             JOIN users u ON up.added_by = u.id
+             LEFT JOIN users p ON up.paid_by_user_id = p.id`,
+            [
+                expenseId, tripId, room.id,
+                nextTitle, nextAmount, nextCategory, nextSplitMode, nextPaidBy,
+                nextCurrency, nextRate, nextOriginal, nextRatio, nextNote,
+                nextReceipt ?? null,
+            ]
+        );
+
+        const updatedExpense = updateRes.rows[0];
+        emitStudioSync(room.id, userId, {
+            tripId,
+            scope: 'expense',
+            action: 'update',
+            expense: updatedExpense,
+        });
+
+        res.json(updatedExpense);
+    } catch (err) {
+        next(err);
+    }
+}
+
+// POST /api/trips/:id/bookings
+async function createBooking(req, res, next) {
+    try {
+        const { id: tripId } = req.params;
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+        const senderName = req.dbUser.display_name || 'Người thương';
+        const body = req.body || {};
+
+        const trip = await ensureTripBelongsToRoom(tripId, roomId);
+        if (!trip) {
+            return res.status(404).json({ error: 'Trip plan not found' });
+        }
+
+        const bookingType = VALID_BOOKING_TYPES.has(body.booking_type) ? body.booking_type : 'hotel';
+        const paymentStatus = VALID_PAYMENT_STATUSES.has(body.payment_status) ? body.payment_status : 'booked';
+        const totalAmount = parseNonNegBigInt(body.total_amount);
+
+        const insertRes = await query(
+            `INSERT INTO trip_bookings (
+                id, trip_id, couple_room_id, added_by, booking_type,
+                title, provider_name, confirmation_code, start_datetime, end_datetime,
+                address, contact_phone, total_amount, payment_status, note
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10::timestamptz, $11, $12, $13, $14, $15)
+             RETURNING *`,
+            [
+                uuidv4(),
+                tripId,
+                roomId,
+                userId,
+                bookingType,
+                String(body.title || '').trim().slice(0, 160),
+                body.provider_name ? String(body.provider_name).trim().slice(0, 120) : null,
+                body.confirmation_code ? String(body.confirmation_code).trim().slice(0, 64) : null,
+                body.start_datetime || null,
+                body.end_datetime || null,
+                body.address ? String(body.address).trim().slice(0, 255) : null,
+                body.contact_phone ? String(body.contact_phone).trim().slice(0, 40) : null,
+                totalAmount,
+                paymentStatus,
+                body.note ? String(body.note).trim().slice(0, 1000) : null,
+            ]
+        );
+
+        const booking = { ...insertRes.rows[0], added_by_name: senderName };
+        emitStudioSync(roomId, userId, {
+            tripId,
+            scope: 'booking',
+            action: 'create',
+            booking,
+        });
+
+        res.status(201).json(booking);
+    } catch (err) {
+        next(err);
+    }
+}
+
+// PATCH /api/trips/:id/bookings/:bookingId
+async function updateBooking(req, res, next) {
+    try {
+        const { id: tripId, bookingId } = req.params;
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+        const body = req.body || {};
+
+        const existingRes = await query(
+            `SELECT * FROM trip_bookings
+             WHERE id = $1 AND trip_id = $2 AND couple_room_id = $3 AND is_deleted = FALSE`,
+            [bookingId, tripId, roomId]
+        );
+        if (!existingRes.rows.length) {
+            return res.status(404).json({ error: 'Booking not found' });
+        }
+        const ex = existingRes.rows[0];
+
+        const nextType = Object.prototype.hasOwnProperty.call(body, 'booking_type') && VALID_BOOKING_TYPES.has(body.booking_type)
+            ? body.booking_type
+            : ex.booking_type;
+        const nextStatus = Object.prototype.hasOwnProperty.call(body, 'payment_status') && VALID_PAYMENT_STATUSES.has(body.payment_status)
+            ? body.payment_status
+            : ex.payment_status;
+        const nextTitle = Object.prototype.hasOwnProperty.call(body, 'title')
+            ? String(body.title || '').trim().slice(0, 160) || ex.title
+            : ex.title;
+        const nextProvider = Object.prototype.hasOwnProperty.call(body, 'provider_name')
+            ? (body.provider_name ? String(body.provider_name).trim().slice(0, 120) : null)
+            : ex.provider_name;
+        const nextCode = Object.prototype.hasOwnProperty.call(body, 'confirmation_code')
+            ? (body.confirmation_code ? String(body.confirmation_code).trim().slice(0, 64) : null)
+            : ex.confirmation_code;
+        const nextStart = Object.prototype.hasOwnProperty.call(body, 'start_datetime')
+            ? (body.start_datetime || null)
+            : ex.start_datetime;
+        const nextEnd = Object.prototype.hasOwnProperty.call(body, 'end_datetime')
+            ? (body.end_datetime || null)
+            : ex.end_datetime;
+        const nextAddress = Object.prototype.hasOwnProperty.call(body, 'address')
+            ? (body.address ? String(body.address).trim().slice(0, 255) : null)
+            : ex.address;
+        const nextPhone = Object.prototype.hasOwnProperty.call(body, 'contact_phone')
+            ? (body.contact_phone ? String(body.contact_phone).trim().slice(0, 40) : null)
+            : ex.contact_phone;
+        const nextAmount = Object.prototype.hasOwnProperty.call(body, 'total_amount')
+            ? parseNonNegBigInt(body.total_amount)
+            : ex.total_amount;
+        const nextNote = Object.prototype.hasOwnProperty.call(body, 'note')
+            ? (body.note ? String(body.note).trim().slice(0, 1000) : null)
+            : ex.note;
+
+        const updateRes = await query(
+            `WITH updated AS (
+                UPDATE trip_bookings
+                SET booking_type      = $4,
+                    title             = $5,
+                    provider_name     = $6,
+                    confirmation_code = $7,
+                    start_datetime    = $8::timestamptz,
+                    end_datetime      = $9::timestamptz,
+                    address           = $10,
+                    contact_phone     = $11,
+                    total_amount      = $12,
+                    payment_status    = $13,
+                    note              = $14,
+                    updated_at        = NOW()
+                WHERE id = $1 AND trip_id = $2 AND couple_room_id = $3 AND is_deleted = FALSE
+                RETURNING *
+             )
+             SELECT up.*, u.display_name AS added_by_name
+             FROM updated up
+             JOIN users u ON up.added_by = u.id`,
+            [
+                bookingId, tripId, roomId,
+                nextType, nextTitle, nextProvider, nextCode,
+                nextStart, nextEnd, nextAddress, nextPhone,
+                nextAmount, nextStatus, nextNote,
+            ]
+        );
+
+        const booking = updateRes.rows[0];
+        emitStudioSync(roomId, userId, {
+            tripId,
+            scope: 'booking',
+            action: 'update',
+            booking,
+        });
+
+        res.json(booking);
+    } catch (err) {
+        next(err);
+    }
+}
+
+// DELETE /api/trips/:id/bookings/:bookingId
+async function deleteBooking(req, res, next) {
+    try {
+        const { id: tripId, bookingId } = req.params;
+        const roomId = req.coupleRoom.id;
+        const userId = req.dbUser.id;
+
+        const delRes = await query(
+            `UPDATE trip_bookings
+             SET is_deleted = TRUE, updated_at = NOW()
+             WHERE id = $1 AND trip_id = $2 AND couple_room_id = $3 AND is_deleted = FALSE
+             RETURNING id`,
+            [bookingId, tripId, roomId]
+        );
+        if (!delRes.rows.length) {
+            return res.status(404).json({ error: 'Booking not found' });
+        }
+
+        emitStudioSync(roomId, userId, {
+            tripId,
+            scope: 'booking',
+            action: 'delete',
+            bookingId,
+        });
+
+        res.json({ success: true });
     } catch (err) {
         next(err);
     }
@@ -680,7 +1066,11 @@ module.exports = {
     reorderItineraryItems,
     deleteItineraryItem,
     createExpense,
+    updateExpense,
     deleteExpense,
     reactExpense,
+    createBooking,
+    updateBooking,
+    deleteBooking,
     sanitizeItineraryForViewer,
 };

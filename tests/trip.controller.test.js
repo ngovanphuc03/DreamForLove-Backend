@@ -7,6 +7,8 @@ const {
     sanitizeItineraryForViewer,
     getStudio,
     createExpense,
+    createBooking,
+    updateExpense,
 } = require('../src/controllers/tripStudio.controller');
 
 beforeEach(() => {
@@ -232,7 +234,8 @@ describe('Trip Controller', () => {
                         secret_hint: 'Đem áo ấm',
                     }],
                 })
-                .mockResolvedValueOnce({ rows: [] });
+                .mockResolvedValueOnce({ rows: [] })
+                .mockResolvedValueOnce({ rows: [{ id: 'bk-1', booking_type: 'hotel', title: 'Homestay Thông Reo', confirmation_code: 'DL-9988' }] });
 
             const req = mockReq({
                 params: { id: 't1' },
@@ -246,6 +249,7 @@ describe('Trip Controller', () => {
 
             expect(res.json).toHaveBeenCalledWith(
                 expect.objectContaining({
+                    bookings: [expect.objectContaining({ id: 'bk-1', confirmation_code: 'DL-9988' })],
                     itinerary_items: [
                         expect.objectContaining({
                             id: 'it-1',
@@ -278,6 +282,90 @@ describe('Trip Controller', () => {
             expect(res.status).toHaveBeenCalledWith(201);
             expect(res.json).toHaveBeenCalledWith(
                 expect.objectContaining({ split_mode: 'shared_fund', paid_by_user_id: null })
+            );
+        });
+
+        it('creates Booking Vault entry and updates multi-currency custom_ratio expense', async () => {
+            mockQuery
+                .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Bangkok 4N3Đ' }] })
+                .mockResolvedValueOnce({
+                    rows: [{
+                        id: 'bk-1',
+                        booking_type: 'flight',
+                        title: 'VN601 SGN → BKK',
+                        confirmation_code: 'ABC123',
+                        payment_status: 'paid',
+                    }],
+                });
+
+            const bkReq = mockReq({
+                params: { id: 't1' },
+                dbUser: { id: 'user-a', display_name: 'Phúc' },
+                coupleRoom: { id: 'room-1', user_a_id: 'user-a', user_b_id: 'user-b' },
+                body: {
+                    booking_type: 'flight',
+                    title: 'VN601 SGN → BKK',
+                    confirmation_code: 'ABC123',
+                    payment_status: 'paid',
+                },
+            });
+            const bkRes = mockRes();
+            await createBooking(bkReq, bkRes, mockNext());
+            expect(bkRes.status).toHaveBeenCalledWith(201);
+            expect(bkRes.json).toHaveBeenCalledWith(
+                expect.objectContaining({ confirmation_code: 'ABC123' })
+            );
+
+            mockQuery
+                .mockResolvedValueOnce({
+                    rows: [{
+                        id: 'ex-2',
+                        title: 'Pad Thai',
+                        amount: 750000,
+                        category: 'food',
+                        split_mode: 'equal',
+                        paid_by_user_id: 'user-a',
+                        currency: 'VND',
+                        exchange_rate: 1,
+                        original_amount: null,
+                        user_a_share_pct: 50,
+                        note: null,
+                        receipt_image_base64: null,
+                    }],
+                })
+                .mockResolvedValueOnce({
+                    rows: [{
+                        id: 'ex-2',
+                        title: 'Pad Thai',
+                        amount: 750000,
+                        currency: 'THB',
+                        exchange_rate: 750,
+                        original_amount: 1000,
+                        split_mode: 'custom_ratio',
+                        user_a_share_pct: 70,
+                    }],
+                });
+
+            const updReq = mockReq({
+                params: { id: 't1', expenseId: 'ex-2' },
+                dbUser: { id: 'user-a', display_name: 'Phúc' },
+                coupleRoom: { id: 'room-1', user_a_id: 'user-a', user_b_id: 'user-b' },
+                body: {
+                    currency: 'THB',
+                    exchange_rate: 750,
+                    original_amount: 1000,
+                    split_mode: 'custom_ratio',
+                    user_a_share_pct: 70,
+                },
+            });
+            const updRes = mockRes();
+            await updateExpense(updReq, updRes, mockNext());
+            expect(updRes.json).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    currency: 'THB',
+                    split_mode: 'custom_ratio',
+                    user_a_share_pct: 70,
+                })
             );
         });
     });

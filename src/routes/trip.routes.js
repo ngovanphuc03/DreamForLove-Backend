@@ -108,6 +108,10 @@ router.patch(
         body('fund_enabled').optional().isBoolean(),
         body('shared_fund_a').optional({ nullable: true }).isNumeric(),
         body('shared_fund_b').optional({ nullable: true }).isNumeric(),
+        body('currency').optional({ nullable: true }).isIn(['VND', 'THB', 'JPY', 'KRW', 'SGD', 'TWD', 'USD']),
+        body('exchange_rate').optional({ nullable: true }).isNumeric(),
+        body('default_split_ratio_a').optional({ nullable: true }).isInt({ min: 0, max: 100 }),
+        body('cover_image_base64').optional({ nullable: true }).isString(),
     ],
     validateRequest,
     studioCtrl.updateBudget
@@ -182,16 +186,42 @@ router.post(
         param('id').isUUID(),
         body('title').notEmpty().isString().trim().isLength({ max: 160 }),
         body('amount').isNumeric(),
+        body('original_amount').optional({ nullable: true }).isNumeric(),
+        body('currency').optional({ nullable: true }).isIn(['VND', 'THB', 'JPY', 'KRW', 'SGD', 'TWD', 'USD']),
+        body('exchange_rate').optional({ nullable: true }).isNumeric(),
         body('category').optional({ nullable: true }).isIn(['hotel', 'food', 'transport', 'activity', 'shopping', 'other']),
-        body('split_mode').optional({ nullable: true }).isIn(['shared_fund', 'equal', 'treat', 'settlement']),
+        body('split_mode').optional({ nullable: true }).isIn(['shared_fund', 'equal', 'custom_ratio', 'treat', 'reimburse', 'settlement']),
+        body('user_a_share_pct').optional({ nullable: true }).isInt({ min: 0, max: 100 }),
         body('paid_by_user_id').optional({ nullable: true }).isUUID(),
         body('itinerary_item_id').optional({ nullable: true }).isUUID(),
         body('expense_date').optional({ nullable: true }).isISO8601(),
         body('day_index').optional({ nullable: true }).isInt({ min: 0, max: 30 }),
         body('note').optional({ nullable: true }).isString().trim().isLength({ max: 600 }),
+        body('receipt_image_base64').optional({ nullable: true }).isString(),
     ],
     validateRequest,
     studioCtrl.createExpense
+);
+
+router.patch(
+    '/:id/expenses/:expenseId',
+    [
+        param('id').isUUID(),
+        param('expenseId').isUUID(),
+        body('title').optional().isString().trim().isLength({ max: 160 }),
+        body('amount').optional().isNumeric(),
+        body('original_amount').optional({ nullable: true }).isNumeric(),
+        body('currency').optional({ nullable: true }).isIn(['VND', 'THB', 'JPY', 'KRW', 'SGD', 'TWD', 'USD']),
+        body('exchange_rate').optional({ nullable: true }).isNumeric(),
+        body('category').optional({ nullable: true }).isIn(['hotel', 'food', 'transport', 'activity', 'shopping', 'other']),
+        body('split_mode').optional({ nullable: true }).isIn(['shared_fund', 'equal', 'custom_ratio', 'treat', 'reimburse', 'settlement']),
+        body('user_a_share_pct').optional({ nullable: true }).isInt({ min: 0, max: 100 }),
+        body('paid_by_user_id').optional({ nullable: true }).isUUID(),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 600 }),
+        body('receipt_image_base64').optional({ nullable: true }).isString(),
+    ],
+    validateRequest,
+    studioCtrl.updateExpense
 );
 
 router.delete(
@@ -210,6 +240,55 @@ router.post(
     ],
     validateRequest,
     studioCtrl.reactExpense
+);
+
+// ── Booking Vault Routes ─────────────────────────────────────────────────
+router.post(
+    '/:id/bookings',
+    [
+        param('id').isUUID(),
+        body('title').notEmpty().isString().trim().isLength({ max: 160 }),
+        body('booking_type').optional({ nullable: true }).isIn(['flight', 'transport', 'hotel', 'ticket', 'rental', 'other']),
+        body('provider_name').optional({ nullable: true }).isString().trim().isLength({ max: 120 }),
+        body('confirmation_code').optional({ nullable: true }).isString().trim().isLength({ max: 64 }),
+        body('start_datetime').optional({ nullable: true }).isISO8601(),
+        body('end_datetime').optional({ nullable: true }).isISO8601(),
+        body('address').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
+        body('contact_phone').optional({ nullable: true }).isString().trim().isLength({ max: 40 }),
+        body('total_amount').optional({ nullable: true }).isNumeric(),
+        body('payment_status').optional({ nullable: true }).isIn(['booked', 'deposit', 'paid']),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1000 }),
+    ],
+    validateRequest,
+    studioCtrl.createBooking
+);
+
+router.patch(
+    '/:id/bookings/:bookingId',
+    [
+        param('id').isUUID(),
+        param('bookingId').isUUID(),
+        body('title').optional().isString().trim().isLength({ max: 160 }),
+        body('booking_type').optional({ nullable: true }).isIn(['flight', 'transport', 'hotel', 'ticket', 'rental', 'other']),
+        body('provider_name').optional({ nullable: true }).isString().trim().isLength({ max: 120 }),
+        body('confirmation_code').optional({ nullable: true }).isString().trim().isLength({ max: 64 }),
+        body('start_datetime').optional({ nullable: true }).isISO8601(),
+        body('end_datetime').optional({ nullable: true }).isISO8601(),
+        body('address').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
+        body('contact_phone').optional({ nullable: true }).isString().trim().isLength({ max: 40 }),
+        body('total_amount').optional({ nullable: true }).isNumeric(),
+        body('payment_status').optional({ nullable: true }).isIn(['booked', 'deposit', 'paid']),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1000 }),
+    ],
+    validateRequest,
+    studioCtrl.updateBooking
+);
+
+router.delete(
+    '/:id/bookings/:bookingId',
+    [param('id').isUUID(), param('bookingId').isUUID()],
+    validateRequest,
+    studioCtrl.deleteBooking
 );
 
 module.exports = router;
