@@ -5,10 +5,12 @@ const { mockQuery, mockTransaction, mockReq, mockRes, mockNext } = require('./se
 const { list, create, update, markDone, remove, headingOut } = require('../src/controllers/trip.controller');
 const {
     sanitizeItineraryForViewer,
+    sanitizeExpenseForViewer,
     getStudio,
     createExpense,
     createBooking,
     updateExpense,
+    updateItineraryItem,
 } = require('../src/controllers/tripStudio.controller');
 
 beforeEach(() => {
@@ -40,6 +42,11 @@ describe('Trip Controller', () => {
                     items: expect.arrayContaining([expect.objectContaining({ id: 't1' })]),
                 })
             );
+            // Ensure list() omits heavy cover_image_base64 blob and casts DATEs to text
+            const listSql = mockQuery.mock.calls[1][0];
+            expect(listSql).toContain('has_cover_image');
+            expect(listSql).toContain('tp.planned_date::text AS planned_date');
+            expect(listSql).not.toMatch(/SELECT\s+tp\.\*/i);
         });
 
         it('should use default pagination values', async () => {
@@ -85,6 +92,23 @@ describe('Trip Controller', () => {
 
             expect(res.status).toHaveBeenCalledWith(201);
             expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ id: 't1' }));
+        });
+
+        it('should reject end_date before planned_date with 400', async () => {
+            const req = mockReq({
+                body: {
+                    title: 'Đà Lạt',
+                    planned_date: '2026-12-25',
+                    end_date: '2026-12-20',
+                },
+            });
+            const res = mockRes();
+            const next = mockNext();
+
+            await create(req, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(400);
+            expect(mockQuery).not.toHaveBeenCalled();
         });
     });
 
@@ -317,6 +341,7 @@ describe('Trip Controller', () => {
             );
 
             mockQuery
+                .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Bangkok 4N3Đ' }] }) // ensureTripBelongsToRoom
                 .mockResolvedValueOnce({
                     rows: [{
                         id: 'ex-2',
@@ -329,6 +354,8 @@ describe('Trip Controller', () => {
                         exchange_rate: 1,
                         original_amount: null,
                         user_a_share_pct: 50,
+                        expense_date_text: '2026-12-20',
+                        day_index: 1,
                         note: null,
                         receipt_image_base64: null,
                     }],
@@ -367,6 +394,69 @@ describe('Trip Controller', () => {
                     user_a_share_pct: 70,
                 })
             );
+        });
+
+        it('rejects IDOR itinerary_item_id not belonging to current trip', async () => {
+            mockQuery
+                .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Đà Lạt' }] }) // ensureTripBelongsToRoom
+                .mockResolvedValueOnce({ rows: [] }); // itinerary ownership check fails
+
+            const req = mockReq({
+                params: { id: 't1' },
+                dbUser: { id: 'user-a', display_name: 'Phúc' },
+                coupleRoom: { id: 'room-1', user_a_id: 'user-a', user_b_id: 'user-b' },
+                body: {
+                    title: 'Hack link',
+                    amount: 100000,
+                    itinerary_item_id: 'other-room-item',
+                },
+            });
+            const res = mockRes();
+            await createExpense(req, res, mockNext());
+
+            expect(res.status).toHaveBeenCalledWith(400);
+        });
+
+        it('blocks partner from editing an unrevealed secret stop (prevents reverse secret overwrite)', async () => {
+            mockQuery
+                .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Đà Lạt' }] }) // ensureTripBelongsToRoom
+                .mockResolvedValueOnce({
+                    rows: [{
+                        id: 'it-secret',
+                        added_by: 'user-a',
+                        is_secret: true,
+                        secret_revealed: false,
+                        title: 'Cầu hôn hoàng hôn',
+                    }],
+                });
+
+            const req = mockReq({
+                params: { id: 't1', itemId: 'it-secret' },
+                dbUser: { id: 'user-b', display_name: 'Linh' },
+                coupleRoom: { id: 'room-1', user_a_id: 'user-a', user_b_id: 'user-b' },
+                body: { status: 'checked_in' },
+            });
+            const res = mockRes();
+            await updateItineraryItem(req, res, mockNext());
+
+            expect(res.status).toHaveBeenCalledWith(403);
+        });
+
+        it('masks expenses linked to an unrevealed secret stop for partner', () => {
+            const hiddenSet = new Set(['it-secret']);
+            const masked = sanitizeExpenseForViewer(
+                { id: 'ex-1', itinerary_item_id: 'it-secret', title: 'Nhẫn cầu hôn', note: 'Tiệm vàng A', receipt_image_base64: 'data:image/jpeg;base64,abc' },
+                hiddenSet
+            );
+            expect(masked.title).toContain('bí mật');
+            expect(masked.note).toBeNull();
+            expect(masked.receipt_image_base64).toBeNull();
+
+            const normal = sanitizeExpenseForViewer(
+                { id: 'ex-2', itinerary_item_id: 'it-normal', title: 'Cà phê sáng', note: 'Ngon' },
+                hiddenSet
+            );
+            expect(normal.title).toBe('Cà phê sáng');
         });
     });
 });
