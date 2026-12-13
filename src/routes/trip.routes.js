@@ -73,6 +73,17 @@ router.patch(
     tripCtrl.updatePackingList
 );
 
+router.post(
+    '/:id/heading-out',
+    [
+        param('id').isUUID(),
+        body('travel_mode').optional().isString().trim().isLength({ max: 40 }),
+        body('emoji').optional().isString().trim().isLength({ max: 16 }),
+    ],
+    validateRequest,
+    tripCtrl.headingOut
+);
+
 router.delete('/:id', [param('id').isUUID()], validateRequest, tripCtrl.remove);
 
 module.exports = router;

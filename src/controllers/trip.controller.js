@@ -312,12 +312,20 @@ async function updatePackingList(req, res, next) {
             ? [...new Set(packing_list.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < 50))]
             : undefined;
         const customItems = Array.isArray(packing_items)
-            ? packing_items.slice(0, 40).map((it) => ({
-                id: String(it?.id || uuidv4()).slice(0, 48),
-                label: String(it?.label || '').trim().slice(0, 80),
-                checked: Boolean(it?.checked),
-                assignee: typeof it?.assignee === 'string' ? it.assignee.slice(0, 32) : '',
-            })).filter((it) => it.label.length > 0)
+            ? packing_items.slice(0, 40).map((it) => {
+                const resolvedOwner = typeof it?.owner === 'string' && it.owner.trim()
+                    ? it.owner.trim().slice(0, 32)
+                    : (typeof it?.assignee === 'string' && it.assignee.trim()
+                        ? it.assignee.trim().slice(0, 32)
+                        : 'Chung');
+                return {
+                    id: String(it?.id || uuidv4()).slice(0, 48),
+                    label: String(it?.label || '').trim().slice(0, 80),
+                    checked: Boolean(it?.checked),
+                    owner: resolvedOwner,
+                    assignee: resolvedOwner,
+                };
+            }).filter((it) => it.label.length > 0)
             : undefined;
 
         const result = await query(
@@ -364,6 +372,78 @@ async function updatePackingList(req, res, next) {
     }
 }
 
+// POST /api/trips/:id/heading-out
+async function headingOut(req, res, next) {
+    try {
+        const { id } = req.params;
+        const room = req.coupleRoom;
+        const userId = req.dbUser.id;
+        const senderName = req.dbUser.display_name || 'Người thương';
+        const travelMode = (req.body?.travel_mode || 'Xe máy').toString().trim().slice(0, 40);
+        const emoji = (req.body?.emoji || '🛵').toString().trim().slice(0, 16);
+
+        const tripRes = await query(
+            `SELECT id, title, location
+             FROM trip_plans
+             WHERE id = $1 AND couple_room_id = $2 AND is_deleted = FALSE`,
+            [id, room.id]
+        );
+        if (!tripRes.rows.length) {
+            return res.status(404).json({ error: 'Trip plan not found' });
+        }
+        const plan = tripRes.rows[0];
+        const partnerId = room.user1_id === userId ? room.user2_id : room.user1_id;
+
+        const io = getIO();
+        let deliveredSocket = false;
+        if (io && partnerId) {
+            io.to(`user:${partnerId}`).emit('trip:heading_out', {
+                tripId: plan.id,
+                senderName,
+                placeTitle: plan.title,
+                destination: plan.location || '',
+                travelMode,
+                emoji,
+            });
+            deliveredSocket = isUserOnline(partnerId);
+        }
+
+        if (partnerId) {
+            try {
+                const partnerRow = await query(
+                    'SELECT fcm_token FROM users WHERE id = $1',
+                    [partnerId]
+                );
+                const fcmToken = partnerRow.rows[0]?.fcm_token;
+                if (fcmToken) {
+                    await sendPushNotification({
+                        token: fcmToken,
+                        title: `${emoji} ${senderName} đang xuất phát!`,
+                        body: `Đang đi ${travelMode} tới "${plan.title}" — chuẩn bị sẵn sàng nhé!`,
+                        data: {
+                            type: 'trip_heading_out',
+                            tripId: plan.id,
+                            placeTitle: plan.title,
+                            travelMode,
+                            emoji,
+                        },
+                    });
+                }
+            } catch (pushErr) {
+                logger.warn({ err: pushErr }, '[Trip] headingOut FCM push skipped');
+            }
+        }
+
+        res.json({
+            success: true,
+            delivered: true,
+            online: deliveredSocket,
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
 module.exports = {
     list,
     create,
@@ -371,5 +451,6 @@ module.exports = {
     markDone,
     remove,
     updatePackingList,
+    headingOut,
 };
 
