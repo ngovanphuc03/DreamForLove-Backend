@@ -1,6 +1,7 @@
 const express = require('express');
 const { body, param, query } = require('express-validator');
 const tripCtrl = require('../controllers/trip.controller');
+const studioCtrl = require('../controllers/tripStudio.controller');
 const { verifyAuth } = require('../middleware/auth.middleware');
 const { requireCouple } = require('../middleware/couple.middleware');
 const { validateRequest } = require('../middleware/validate.middleware');
@@ -27,8 +28,12 @@ router.post(
         body('location').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
         body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1500 }),
         body('planned_date').optional({ nullable: true }).isISO8601(),
+        body('end_date').optional({ nullable: true }).isISO8601(),
         body('planned_time').optional({ nullable: true }).isString().trim().isLength({ max: 16 }),
         body('trip_type').optional({ nullable: true }).isIn(['date', 'travel']),
+        body('travel_vibe').optional({ nullable: true }).isIn(['beach', 'mountain', 'city', 'staycation']),
+        body('budget_target').optional({ nullable: true }).isNumeric(),
+        body('fund_enabled').optional().isBoolean(),
     ],
     validateRequest,
     tripCtrl.create
@@ -42,8 +47,12 @@ router.patch(
         body('location').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
         body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1500 }),
         body('planned_date').optional({ nullable: true }).isISO8601(),
+        body('end_date').optional({ nullable: true }).isISO8601(),
         body('planned_time').optional({ nullable: true }).isString().trim().isLength({ max: 16 }),
         body('trip_type').optional({ nullable: true }).isIn(['date', 'travel']),
+        body('travel_vibe').optional({ nullable: true }).isIn(['beach', 'mountain', 'city', 'staycation']),
+        body('budget_target').optional({ nullable: true }).isNumeric(),
+        body('fund_enabled').optional().isBoolean(),
         body('memory_note').optional({ nullable: true }).isString().trim().isLength({ max: 1500 }),
         body('rating').optional({ nullable: true }).isInt({ min: 1, max: 5 }),
         body('is_done').optional().isBoolean(),
@@ -85,6 +94,123 @@ router.post(
 );
 
 router.delete('/:id', [param('id').isUUID()], validateRequest, tripCtrl.remove);
+
+// ── LOVE+ Travel Studio Routes ───────────────────────────────────────────
+router.get('/:id/studio', [param('id').isUUID()], validateRequest, studioCtrl.getStudio);
+
+router.patch(
+    '/:id/budget',
+    [
+        param('id').isUUID(),
+        body('end_date').optional({ nullable: true }).isISO8601(),
+        body('travel_vibe').optional({ nullable: true }).isIn(['beach', 'mountain', 'city', 'staycation']),
+        body('budget_target').optional({ nullable: true }).isNumeric(),
+        body('fund_enabled').optional().isBoolean(),
+        body('shared_fund_a').optional({ nullable: true }).isNumeric(),
+        body('shared_fund_b').optional({ nullable: true }).isNumeric(),
+    ],
+    validateRequest,
+    studioCtrl.updateBudget
+);
+
+router.post(
+    '/:id/itinerary',
+    [
+        param('id').isUUID(),
+        body('title').notEmpty().isString().trim().isLength({ max: 160 }),
+        body('day_index').optional().isInt({ min: 0, max: 30 }),
+        body('start_time').optional({ nullable: true }).isString().trim().isLength({ max: 8 }),
+        body('category').optional({ nullable: true }).isIn(['food', 'cafe', 'sightseeing', 'hotel', 'transport', 'photo', 'other']),
+        body('location_name').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1000 }),
+        body('estimated_cost').optional({ nullable: true }).isNumeric(),
+        body('is_secret').optional().isBoolean(),
+        body('secret_hint').optional({ nullable: true }).isString().trim().isLength({ max: 160 }),
+    ],
+    validateRequest,
+    studioCtrl.createItineraryItem
+);
+
+router.patch(
+    '/:id/itinerary/reorder',
+    [
+        param('id').isUUID(),
+        body('items').isArray(),
+    ],
+    validateRequest,
+    studioCtrl.reorderItineraryItems
+);
+
+router.patch(
+    '/:id/itinerary/:itemId/reveal',
+    [param('id').isUUID(), param('itemId').isUUID()],
+    validateRequest,
+    studioCtrl.revealItineraryItem
+);
+
+router.patch(
+    '/:id/itinerary/:itemId',
+    [
+        param('id').isUUID(),
+        param('itemId').isUUID(),
+        body('day_index').optional().isInt({ min: 0, max: 30 }),
+        body('sort_order').optional().isInt({ min: 0, max: 500 }),
+        body('start_time').optional({ nullable: true }).isString().trim().isLength({ max: 8 }),
+        body('category').optional({ nullable: true }).isIn(['food', 'cafe', 'sightseeing', 'hotel', 'transport', 'photo', 'other']),
+        body('title').optional().isString().trim().isLength({ max: 160 }),
+        body('location_name').optional({ nullable: true }).isString().trim().isLength({ max: 255 }),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 1000 }),
+        body('estimated_cost').optional({ nullable: true }).isNumeric(),
+        body('status').optional().isIn(['planned', 'checked_in', 'skipped']),
+        body('is_secret').optional().isBoolean(),
+        body('secret_hint').optional({ nullable: true }).isString().trim().isLength({ max: 160 }),
+    ],
+    validateRequest,
+    studioCtrl.updateItineraryItem
+);
+
+router.delete(
+    '/:id/itinerary/:itemId',
+    [param('id').isUUID(), param('itemId').isUUID()],
+    validateRequest,
+    studioCtrl.deleteItineraryItem
+);
+
+router.post(
+    '/:id/expenses',
+    [
+        param('id').isUUID(),
+        body('title').notEmpty().isString().trim().isLength({ max: 160 }),
+        body('amount').isNumeric(),
+        body('category').optional({ nullable: true }).isIn(['hotel', 'food', 'transport', 'activity', 'shopping', 'other']),
+        body('split_mode').optional({ nullable: true }).isIn(['shared_fund', 'equal', 'treat', 'settlement']),
+        body('paid_by_user_id').optional({ nullable: true }).isUUID(),
+        body('itinerary_item_id').optional({ nullable: true }).isUUID(),
+        body('expense_date').optional({ nullable: true }).isISO8601(),
+        body('day_index').optional({ nullable: true }).isInt({ min: 0, max: 30 }),
+        body('note').optional({ nullable: true }).isString().trim().isLength({ max: 600 }),
+    ],
+    validateRequest,
+    studioCtrl.createExpense
+);
+
+router.delete(
+    '/:id/expenses/:expenseId',
+    [param('id').isUUID(), param('expenseId').isUUID()],
+    validateRequest,
+    studioCtrl.deleteExpense
+);
+
+router.post(
+    '/:id/expenses/:expenseId/react',
+    [
+        param('id').isUUID(),
+        param('expenseId').isUUID(),
+        body('emoji').notEmpty().isString().trim().isLength({ max: 12 }),
+    ],
+    validateRequest,
+    studioCtrl.reactExpense
+);
 
 module.exports = router;
 

@@ -29,7 +29,20 @@ async function list(req, res, next) {
 
         const listParams = [...params, limit, offset];
         const result = await query(
-            `SELECT tp.*, u.display_name AS added_by_name
+            `SELECT tp.*,
+                    u.display_name AS added_by_name,
+                    COALESCE((
+                        SELECT COUNT(*)::int
+                        FROM trip_itinerary_items ti
+                        WHERE ti.trip_id = tp.id AND ti.is_deleted = FALSE
+                    ), 0) AS itinerary_count,
+                    COALESCE((
+                        SELECT SUM(te.amount)::bigint
+                        FROM trip_expenses te
+                        WHERE te.trip_id = tp.id
+                          AND te.is_deleted = FALSE
+                          AND te.split_mode != 'settlement'
+                    ), 0) AS total_spent
              FROM trip_plans tp
              JOIN users u ON tp.added_by = u.id
              ${where}
@@ -58,12 +71,33 @@ async function create(req, res, next) {
     try {
         const roomId = req.coupleRoom.id;
         const userId = req.dbUser.id;
-        const { title, location, note, planned_date, planned_time, trip_type } = req.body;
+        const {
+            title,
+            location,
+            note,
+            planned_date,
+            end_date,
+            planned_time,
+            trip_type,
+            travel_vibe,
+            budget_target,
+            fund_enabled,
+        } = req.body;
         const senderName = req.dbUser.display_name || 'Người ấy';
+        const validVibes = new Set(['beach', 'mountain', 'city', 'staycation']);
+        const safeVibe = validVibes.has(travel_vibe) ? travel_vibe : 'city';
+        const parsedBudget =
+            budget_target !== undefined && budget_target !== null && budget_target !== ''
+                ? Math.max(0, Math.round(Number(budget_target)) || 0)
+                : null;
 
         const result = await query(
-            `INSERT INTO trip_plans (id, couple_room_id, added_by, title, location, note, planned_date, planned_time, trip_type)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            `INSERT INTO trip_plans (
+                id, couple_room_id, added_by, title, location, note,
+                planned_date, end_date, planned_time, trip_type,
+                travel_vibe, budget_target, fund_enabled
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
              RETURNING *`,
             [
                 uuidv4(),
@@ -73,8 +107,12 @@ async function create(req, res, next) {
                 typeof location === 'string' ? location.trim() : '',
                 note || null,
                 planned_date || null,
+                end_date || null,
                 planned_time || null,
                 trip_type === 'travel' ? 'travel' : 'date',
+                safeVibe,
+                parsedBudget,
+                Boolean(fund_enabled),
             ]
         );
 
@@ -130,24 +168,39 @@ async function update(req, res, next) {
         const hasLocation = Object.prototype.hasOwnProperty.call(body, 'location');
         const hasNote = Object.prototype.hasOwnProperty.call(body, 'note');
         const hasPlannedDate = Object.prototype.hasOwnProperty.call(body, 'planned_date');
+        const hasEndDate = Object.prototype.hasOwnProperty.call(body, 'end_date');
         const hasPlannedTime = Object.prototype.hasOwnProperty.call(body, 'planned_time');
         const hasTripType = Object.prototype.hasOwnProperty.call(body, 'trip_type');
+        const hasTravelVibe = Object.prototype.hasOwnProperty.call(body, 'travel_vibe');
+        const hasBudgetTarget = Object.prototype.hasOwnProperty.call(body, 'budget_target');
+        const hasFundEnabled = Object.prototype.hasOwnProperty.call(body, 'fund_enabled');
         const hasMemoryNote = Object.prototype.hasOwnProperty.call(body, 'memory_note');
         const hasRating = Object.prototype.hasOwnProperty.call(body, 'rating');
         const hasIsDone = Object.prototype.hasOwnProperty.call(body, 'is_done');
+        const validVibes = new Set(['beach', 'mountain', 'city', 'staycation']);
+        const safeVibe = validVibes.has(body.travel_vibe) ? body.travel_vibe : 'city';
+        const parsedBudget = hasBudgetTarget
+            ? (body.budget_target === null || body.budget_target === ''
+                ? null
+                : Math.max(0, Math.round(Number(body.budget_target)) || 0))
+            : null;
 
         const result = await query(
             `UPDATE trip_plans tp
-             SET title        = CASE WHEN $3 THEN $4 ELSE tp.title END,
-                 location     = CASE WHEN $5 THEN $6 ELSE tp.location END,
-                 note         = CASE WHEN $7 THEN $8 ELSE tp.note END,
-                 planned_date = CASE WHEN $9 THEN $10::date ELSE tp.planned_date END,
-                 planned_time = CASE WHEN $11 THEN $12 ELSE tp.planned_time END,
-                 trip_type    = CASE WHEN $13 THEN $14 ELSE tp.trip_type END,
-                 memory_note  = CASE WHEN $15 THEN $16 ELSE tp.memory_note END,
-                 rating       = CASE WHEN $17 THEN $18::smallint ELSE tp.rating END,
-                 is_done      = CASE WHEN $19 THEN $20::boolean ELSE tp.is_done END,
-                 updated_at   = NOW()
+             SET title         = CASE WHEN $3 THEN $4 ELSE tp.title END,
+                 location      = CASE WHEN $5 THEN $6 ELSE tp.location END,
+                 note          = CASE WHEN $7 THEN $8 ELSE tp.note END,
+                 planned_date  = CASE WHEN $9 THEN $10::date ELSE tp.planned_date END,
+                 end_date      = CASE WHEN $11 THEN $12::date ELSE tp.end_date END,
+                 planned_time  = CASE WHEN $13 THEN $14 ELSE tp.planned_time END,
+                 trip_type     = CASE WHEN $15 THEN $16 ELSE tp.trip_type END,
+                 travel_vibe   = CASE WHEN $17 THEN $18 ELSE tp.travel_vibe END,
+                 budget_target = CASE WHEN $19 THEN $20::bigint ELSE tp.budget_target END,
+                 fund_enabled  = CASE WHEN $21 THEN $22::boolean ELSE tp.fund_enabled END,
+                 memory_note   = CASE WHEN $23 THEN $24 ELSE tp.memory_note END,
+                 rating        = CASE WHEN $25 THEN $26::smallint ELSE tp.rating END,
+                 is_done       = CASE WHEN $27 THEN $28::boolean ELSE tp.is_done END,
+                 updated_at    = NOW()
              FROM users u
              WHERE tp.id = $1
                AND tp.couple_room_id = $2
@@ -161,8 +214,12 @@ async function update(req, res, next) {
                 hasLocation, hasLocation ? (body.location ?? '') : null,
                 hasNote, hasNote ? (body.note || null) : null,
                 hasPlannedDate, hasPlannedDate ? (body.planned_date || null) : null,
+                hasEndDate, hasEndDate ? (body.end_date || null) : null,
                 hasPlannedTime, hasPlannedTime ? (body.planned_time || null) : null,
                 hasTripType, hasTripType ? (body.trip_type === 'travel' ? 'travel' : 'date') : null,
+                hasTravelVibe, hasTravelVibe ? safeVibe : null,
+                hasBudgetTarget, parsedBudget,
+                hasFundEnabled, hasFundEnabled ? Boolean(body.fund_enabled) : null,
                 hasMemoryNote, hasMemoryNote ? (body.memory_note || null) : null,
                 hasRating, hasRating ? (body.rating ?? null) : null,
                 hasIsDone, hasIsDone ? Boolean(body.is_done) : null,
@@ -392,7 +449,7 @@ async function headingOut(req, res, next) {
             return res.status(404).json({ error: 'Trip plan not found' });
         }
         const plan = tripRes.rows[0];
-        const partnerId = room.user1_id === userId ? room.user2_id : room.user1_id;
+        const partnerId = room.user_a_id === userId ? room.user_b_id : room.user_a_id;
 
         const io = getIO();
         let deliveredSocket = false;

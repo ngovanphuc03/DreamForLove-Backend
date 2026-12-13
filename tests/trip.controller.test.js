@@ -2,7 +2,12 @@
  * Trip Controller – Unit Tests
  */
 const { mockQuery, mockTransaction, mockReq, mockRes, mockNext } = require('./setup');
-const { list, create, update, markDone, remove } = require('../src/controllers/trip.controller');
+const { list, create, update, markDone, remove, headingOut } = require('../src/controllers/trip.controller');
+const {
+    sanitizeItineraryForViewer,
+    getStudio,
+    createExpense,
+} = require('../src/controllers/tripStudio.controller');
 
 beforeEach(() => {
     jest.clearAllMocks();
@@ -147,6 +152,133 @@ describe('Trip Controller', () => {
             await markDone(req, res, next);
 
             expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ is_done: true }));
+        });
+    });
+
+    describe('POST /trips/:id/heading-out (headingOut)', () => {
+        it('resolves partner using user_a_id and user_b_id', async () => {
+            mockQuery
+                .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Đà Lạt', location: 'Lâm Đồng' }] })
+                .mockResolvedValueOnce({ rows: [{ fcm_token: null }] });
+
+            const req = mockReq({
+                params: { id: 't1' },
+                body: { travel_mode: 'Ô tô', emoji: '🚗' },
+                dbUser: { id: 'user-a', display_name: 'Phúc' },
+                coupleRoom: { id: 'room-1', user_a_id: 'user-a', user_b_id: 'user-b' },
+            });
+            const res = mockRes();
+            const next = mockNext();
+
+            await headingOut(req, res, next);
+
+            expect(mockQuery).toHaveBeenNthCalledWith(
+                2,
+                'SELECT fcm_token FROM users WHERE id = $1',
+                ['user-b']
+            );
+            expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+        });
+    });
+
+    describe('Travel Studio (sanitizeItineraryForViewer & getStudio & createExpense)', () => {
+        it('masks unrevealed secret itinerary stop for partner but keeps full content for author', () => {
+            const secretItem = {
+                id: 'it-1',
+                added_by: 'user-a',
+                title: 'Nhà hàng Cầu Gỗ lãng mạn',
+                location_name: '123 Trần Hưng Đạo',
+                note: 'Đặt bàn tầng thượng',
+                estimated_cost: 900000,
+                is_secret: true,
+                secret_hint: 'Mặc váy trắng nhé',
+                secret_revealed: false,
+            };
+
+            const forPartner = sanitizeItineraryForViewer(secretItem, 'user-b');
+            expect(forPartner.title).toContain('Bí mật');
+            expect(forPartner.location_name).toBe('');
+            expect(forPartner.note).toBeNull();
+            expect(forPartner.estimated_cost).toBeNull();
+            expect(forPartner.secret_hint).toBe('Mặc váy trắng nhé');
+
+            const forAuthor = sanitizeItineraryForViewer(secretItem, 'user-a');
+            expect(forAuthor.title).toBe('Nhà hàng Cầu Gỗ lãng mạn');
+
+            const revealedForPartner = sanitizeItineraryForViewer(
+                { ...secretItem, secret_revealed: true },
+                'user-b'
+            );
+            expect(revealedForPartner.title).toBe('Nhà hàng Cầu Gỗ lãng mạn');
+        });
+
+        it('returns studio payload with masked secrets for partner', async () => {
+            mockQuery
+                .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Đà Lạt 3N2Đ' }] })
+                .mockResolvedValueOnce({
+                    rows: [
+                        { id: 'user-a', display_name: 'Phúc', avatar_url: null },
+                        { id: 'user-b', display_name: 'Linh', avatar_url: null },
+                    ],
+                })
+                .mockResolvedValueOnce({
+                    rows: [{
+                        id: 'it-1',
+                        added_by: 'user-a',
+                        title: 'Bí mật ăn tối',
+                        location_name: 'Quán X',
+                        is_secret: true,
+                        secret_revealed: false,
+                        secret_hint: 'Đem áo ấm',
+                    }],
+                })
+                .mockResolvedValueOnce({ rows: [] });
+
+            const req = mockReq({
+                params: { id: 't1' },
+                dbUser: { id: 'user-b', display_name: 'Linh' },
+                coupleRoom: { id: 'room-1', user_a_id: 'user-a', user_b_id: 'user-b' },
+            });
+            const res = mockRes();
+            const next = mockNext();
+
+            await getStudio(req, res, next);
+
+            expect(res.json).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    itinerary_items: [
+                        expect.objectContaining({
+                            id: 'it-1',
+                            location_name: '',
+                            secret_hint: 'Đem áo ấm',
+                        }),
+                    ],
+                })
+            );
+        });
+
+        it('creates shared_fund expense with null paid_by_user_id', async () => {
+            mockQuery
+                .mockResolvedValueOnce({ rows: [{ id: 't1', title: 'Đà Lạt' }] })
+                .mockResolvedValueOnce({
+                    rows: [{ id: 'ex-1', amount: 350000, split_mode: 'shared_fund', paid_by_user_id: null }],
+                });
+
+            const req = mockReq({
+                params: { id: 't1' },
+                dbUser: { id: 'user-a', display_name: 'Phúc' },
+                coupleRoom: { id: 'room-1', user_a_id: 'user-a', user_b_id: 'user-b' },
+                body: { title: 'Lẩu gà lá é', amount: 350000, category: 'food', split_mode: 'shared_fund' },
+            });
+            const res = mockRes();
+            const next = mockNext();
+
+            await createExpense(req, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(201);
+            expect(res.json).toHaveBeenCalledWith(
+                expect.objectContaining({ split_mode: 'shared_fund', paid_by_user_id: null })
+            );
         });
     });
 });
