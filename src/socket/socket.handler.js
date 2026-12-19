@@ -1465,7 +1465,7 @@ function isUserOnline(userId) {
 }
 
 // ── Zombie Connection Cleanup ─────────────────────────────────────────────
-setInterval(() => {
+const zombieCleanupTimer = setInterval(() => {
     if (!ioInstance) return;
     let cleaned = 0;
     const now = Date.now();
@@ -1520,5 +1520,8 @@ setInterval(() => {
         logger.debug(`[Socket] Periodic Cleanup: Removed ${cleaned} zombie connections.`);
     }
 }, 15000); // 15 seconds
+if (typeof zombieCleanupTimer.unref === 'function') {
+    zombieCleanupTimer.unref();
+}
 
 module.exports = { initSocket, isUserOnline, getIO, clearLiveDoodleRoom };
