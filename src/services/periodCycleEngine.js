@@ -579,10 +579,13 @@ function buildPredictionMeta({
     isDynamicShifted = false,
     biomarkerNote = null,
     unreliableSingleDayCount = 0,
+    isIrregular = false,
 } = {}) {
     const sampleCount = predictLengths.length;
     let windowRadiusDays;
-    if (sampleCount < 2) {
+    if (isIrregular) {
+        windowRadiusDays = clampInt(Math.max(4, Math.ceil(stdDev * 1.25)), 4, 7, 4);
+    } else if (sampleCount < 2) {
         windowRadiusDays = 2;
     } else if (stdDev <= 1.2) {
         windowRadiusDays = 1;
@@ -609,11 +612,14 @@ function buildPredictionMeta({
     }
     if (ovulationConfirmedByBiomarker) confidence += 6;
     if (lutealInfo.source === 'learned') confidence += 4;
+    if (isIrregular && !ovulationConfirmedByBiomarker) {
+        confidence = Math.min(confidence, 74);
+    }
     confidence = clampInt(confidence, 55, 96, 62);
 
-    const confidenceLabel = confidence >= 85
-        ? 'Cao'
-        : (confidence >= 70 ? 'Khá' : 'Đang học thêm');
+    const confidenceLabel = isIrregular
+        ? 'Biến động tự nhiên'
+        : (confidence >= 85 ? 'Cao' : (confidence >= 70 ? 'Khá' : 'Đang học thêm'));
 
     const reasons = [];
     if (sampleCount >= 2) {
@@ -642,6 +648,9 @@ function buildPredictionMeta({
     if (unreliableSingleDayCount > 0) {
         reasons.push(`Đã bỏ qua ${unreliableSingleDayCount} kỳ chỉ có 1 ngày ghi nhận để không làm lệch độ dài kỳ kinh.`);
     }
+    if (isIrregular) {
+        reasons.push(`Bạn đang bật chế độ chu kỳ không đều — khoảng dự đoán được mở rộng ±${windowRadiusDays} ngày để phản ánh đúng nhịp tự nhiên.`);
+    }
 
     return {
         windowStart,
@@ -652,6 +661,7 @@ function buildPredictionMeta({
         confidenceLabel,
         personalLutealLength: lutealInfo.length,
         lutealSource: lutealInfo.source,
+        isIrregular: Boolean(isIrregular),
         reasons,
     };
 }
@@ -710,7 +720,9 @@ function buildDayTimeline({
 
     const activeNext = statusData?.nextPeriodDate || addDaysYMD(cleanLast, avgLen);
     const activeSpan = Math.max(15, diffDaysYMD(cleanLast, activeNext));
-    const isCurrentlyLate = statusData?.status === 'late' || statusData?.status === 'in_expected_window';
+    const isCurrentlyLate = statusData?.status === 'late' ||
+        statusData?.status === 'in_expected_window' ||
+        statusData?.status === 'snoozed_waiting';
 
     const timeline = [];
     for (let offset = -pastDays; offset <= futureDays; offset++) {
@@ -740,11 +752,13 @@ function buildDayTimeline({
                 phaseName: statusData.phaseName,
                 statusText: statusData.status === 'late'
                     ? (statusData.daysLate > 0 ? `Trễ ${statusData.daysLate} ngày` : 'Dự kiến đến kỳ hôm nay')
-                    : (statusData.status === 'in_expected_window'
-                        ? 'Trong khoảng dự kiến đến kỳ'
-                        : (statusData.isPeriodToday || statusData.phase === 'menstrual'
-                            ? `Kỳ kinh · ${effectiveDuration} ngày`
-                            : `Còn ${statusData.daysUntilNext} ngày tới kỳ`)),
+                    : (statusData.status === 'snoozed_waiting'
+                        ? 'Đang chờ kỳ ghé'
+                        : (statusData.status === 'in_expected_window'
+                            ? 'Trong khoảng dự kiến đến kỳ'
+                            : (statusData.isPeriodToday || statusData.phase === 'menstrual'
+                                ? `Kỳ kinh · ${effectiveDuration} ngày`
+                                : `Còn ${statusData.daysUntilNext} ngày tới kỳ`))),
                 fertilityLabel: statusData.fertilityLabel,
                 fertilityChancePercent: statusData.fertilityChancePercent,
                 isPredicted: false,
@@ -894,12 +908,17 @@ function buildDayTimeline({
                 } else if (daysFromLast >= activeSpan && !isFuture && isCurrentlyLate) {
                     const lateDays = daysFromLast - activeSpan;
                     const inWin = isInPredictionWindow && statusData?.status === 'in_expected_window';
+                    const isSnoozed = statusData?.status === 'snoozed_waiting';
                     entry = {
                         date: d,
                         cycleDay: daysFromLast + 1,
-                        phase: inWin ? 'luteal' : 'late',
-                        phaseName: inWin ? 'Trong khoảng dự kiến' : 'Đang trễ kỳ',
-                        statusText: inWin ? 'Trong khoảng dự kiến đến kỳ' : `Trễ ${lateDays} ngày`,
+                        phase: (inWin || isSnoozed) ? 'luteal' : 'late',
+                        phaseName: isSnoozed
+                            ? 'Đang chờ kỳ ghé'
+                            : (inWin ? 'Trong khoảng dự kiến' : 'Đang trễ kỳ'),
+                        statusText: isSnoozed
+                            ? 'Đang chờ kỳ ghé'
+                            : (inWin ? 'Trong khoảng dự kiến đến kỳ' : `Trễ ${lateDays} ngày`),
                         fertilityLabel: 'Thấp',
                         fertilityChancePercent: 3,
                         isPredicted: false,
@@ -1047,6 +1066,60 @@ function buildPartnerCareForecast({ statusData = null, symptomPatterns = [] } = 
     };
 }
 
+/**
+ * Identifies newly added bleeding cluster starts in bulk calendar editing that should
+ * be tagged `flow_intent = 'new_cycle'` automatically so the user is not nagged with
+ * unnecessary confirmation banners after intentionally painting a new cycle.
+ *
+ * Strict rule (matches Plan v2 STORE_MIN_CYCLE):
+ * - A cluster's start date is tagged ONLY when it does not attach (gap <= 3) to an existing
+ *   bleeding day before it AND diffDaysYMD(prevCycleStart, clusterStart) >= 15 (i.e. i >= 16).
+ */
+function tagNewClusterStarts(addDates = [], existingFlowDates = [], existingCycleStarts = []) {
+    const cleanAdds = Array.from(new Set(addDates.map(normalizeYMD).filter(Boolean))).sort();
+    if (cleanAdds.length === 0) return [];
+
+    const existingFlows = Array.from(new Set(existingFlowDates.map(normalizeYMD).filter(Boolean))).sort();
+    const knownStarts = Array.from(new Set(existingCycleStarts.map(normalizeYMD).filter(Boolean))).sort();
+
+    // Group addDates into clusters with gap <= MERGE_MAX_GAP_DAYS (3)
+    const clusters = [];
+    for (const d of cleanAdds) {
+        if (clusters.length === 0) {
+            clusters.push({ start: d, end: d });
+            continue;
+        }
+        const last = clusters[clusters.length - 1];
+        if (diffDaysYMD(last.end, d) <= PERIOD_THRESHOLDS.MERGE_MAX_GAP_DAYS) {
+            last.end = d;
+        } else {
+            clusters.push({ start: d, end: d });
+        }
+    }
+
+    const autoNewCycleStartDates = [];
+    const seenStarts = [...knownStarts];
+
+    for (const cl of clusters) {
+        // Does this cluster extend an existing bleeding day within <= 3 days before cl.start?
+        const attachesToExisting = existingFlows.some((f) => {
+            const diff = diffDaysYMD(f, cl.start);
+            return diff >= 0 && diff <= PERIOD_THRESHOLDS.MERGE_MAX_GAP_DAYS;
+        });
+        if (attachesToExisting) continue;
+
+        // Find the latest cycle start strictly before cl.start
+        const prevStarts = seenStarts.filter(s => diffDaysYMD(s, cl.start) > 0).sort();
+        const prevStart = prevStarts.length > 0 ? prevStarts[prevStarts.length - 1] : null;
+        if (!prevStart || diffDaysYMD(prevStart, cl.start) >= PERIOD_THRESHOLDS.STORE_MIN_CYCLE) {
+            autoNewCycleStartDates.push(cl.start);
+            seenStarts.push(cl.start);
+        }
+    }
+
+    return autoNewCycleStartDates;
+}
+
 module.exports = {
     PERIOD_THRESHOLDS,
     clampInt,
@@ -1061,4 +1134,5 @@ module.exports = {
     buildPredictionMeta,
     buildDayTimeline,
     buildPartnerCareForecast,
+    tagNewClusterStarts,
 };
