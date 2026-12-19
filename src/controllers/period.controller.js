@@ -249,7 +249,32 @@ async function rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd) {
         [coupleRoomId, rebuilt.lastPeriodDate]
     );
 
-    return rebuilt;
+    const prevStartDates = new Set(existingCyclesRes.rows.map(r => r.start_date));
+    const addedCycleStarts = rebuilt.cycles
+        .filter(c => !prevStartDates.has(c.startDate))
+        .map(c => c.startDate);
+
+    return { ...rebuilt, addedCycleStarts };
+}
+
+/**
+ * Computes the safe bleeding-clear span [startDate..endSpan] for undoing/deleting a cycle.
+ * For open cycles (endDate === null), bounds span by the next cycle start - 1 and MAX_PERIOD_DURATION
+ * so days 2..14 of an open cycle cannot resurrect a phantom cycle on rebuild.
+ */
+async function resolveCycleClearSpanEnd(client, coupleRoomId, startDate, endDate) {
+    if (endDate) return endDate;
+    const maxEnd = addDaysYMD(startDate, PERIOD_THRESHOLDS.MAX_PERIOD_DURATION - 1);
+    const nextRes = await client.query(
+        `SELECT start_date::text as start_date
+         FROM couple_period_cycles
+         WHERE couple_room_id = $1 AND start_date > $2::date
+         ORDER BY start_date ASC LIMIT 1`,
+        [coupleRoomId, startDate]
+    );
+    if (nextRes.rows.length === 0) return maxEnd;
+    const dayBeforeNext = addDaysYMD(nextRes.rows[0].start_date, -1);
+    return diffDaysYMD(dayBeforeNext, maxEnd) > 0 ? dayBeforeNext : maxEnd;
 }
 
 function extractRemindersFromRow(row) {
@@ -2708,7 +2733,7 @@ async function upsertDailyLog(req, res) {
 
         const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
 
-        const { savedLog, pendingForDate, rebuilt } = await withPeriodTx(pool, coupleRoomId, async (client) => {
+        const { savedLog, pendingForDate, autoNewCycle, rebuilt } = await withPeriodTx(pool, coupleRoomId, async (client) => {
             const existingRowRes = await client.query(
                 `SELECT flow_level, flow_intent FROM couple_period_daily_logs
                  WHERE couple_room_id = $1 AND log_date = $2`,
@@ -2802,7 +2827,15 @@ async function upsertDailyLog(req, res) {
                 rebuiltResult = await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
             }
             const pending = rebuiltResult?.pendingFlowConfirmations?.find(p => p.date === parsedDate) || null;
-            return { savedLog: logObj, pendingForDate: pending, rebuilt: rebuiltResult };
+            const autoNewCycle = Boolean(
+                rebuiltResult &&
+                flow > 0 &&
+                prevFlow === 0 &&
+                !nextFlowIntent &&
+                !pending &&
+                rebuiltResult.addedCycleStarts?.includes(parsedDate)
+            );
+            return { savedLog: logObj, pendingForDate: pending, autoNewCycle, rebuilt: rebuiltResult };
         });
 
         // Privacy-safe socket emit: full log goes ONLY to female owner; partner receives sync ping
@@ -2824,6 +2857,8 @@ async function upsertDailyLog(req, res) {
             log: savedLog,
             needsCycleConfirmation: Boolean(pendingForDate),
             pendingFlow: pendingForDate,
+            autoNewCycle,
+            autoNewCycleDate: autoNewCycle ? parsedDate : null,
             daysSinceLastStart: pendingForDate ? pendingForDate.dayIndex - 1 : null,
         };
         if (rebuilt) {
@@ -2864,25 +2899,26 @@ async function resolvePendingFlow(req, res) {
 
         const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
 
-        // Guard: disallow 'new_cycle' when it would create a cycle shorter than STORE_MIN_CYCLE (15 days)
-        if (intent === 'new_cycle') {
-            const prevCycleRes = await pool.query(
-                `SELECT start_date::text as start_date FROM couple_period_cycles
-                 WHERE couple_room_id = $1 AND start_date < $2::date
-                 ORDER BY start_date DESC LIMIT 1`,
-                [coupleRoomId, dateStr]
-            );
-            if (prevCycleRes.rows.length > 0) {
-                const gapFromPrevStart = diffDaysYMD(prevCycleRes.rows[0].start_date, dateStr);
-                if (gapFromPrevStart < PERIOD_THRESHOLDS.STORE_MIN_CYCLE) {
-                    return res.status(400).json({
-                        error: `Cách ngày đầu kỳ trước ${gapFromPrevStart} ngày (< ${PERIOD_THRESHOLDS.STORE_MIN_CYCLE} ngày), không thể tách thành chu kỳ mới`,
-                    });
+        const txOut = await withPeriodTx(pool, coupleRoomId, async (client) => {
+            // Guard INSIDE advisory-locked transaction: disallow 'new_cycle' when prev cycle length < STORE_MIN_CYCLE (15 days)
+            if (intent === 'new_cycle') {
+                const prevCycleRes = await client.query(
+                    `SELECT start_date::text as start_date FROM couple_period_cycles
+                     WHERE couple_room_id = $1 AND start_date < $2::date
+                     ORDER BY start_date DESC LIMIT 1`,
+                    [coupleRoomId, dateStr]
+                );
+                if (prevCycleRes.rows.length > 0) {
+                    const gapFromPrevStart = diffDaysYMD(prevCycleRes.rows[0].start_date, dateStr);
+                    if (gapFromPrevStart < PERIOD_THRESHOLDS.STORE_MIN_CYCLE) {
+                        return {
+                            errorStatus: 400,
+                            errorMsg: `Cách ngày đầu kỳ trước ${gapFromPrevStart} ngày (< ${PERIOD_THRESHOLDS.STORE_MIN_CYCLE} ngày), không thể tách thành chu kỳ mới`,
+                        };
+                    }
                 }
             }
-        }
 
-        await withPeriodTx(pool, coupleRoomId, async (client) => {
             await client.query(
                 `INSERT INTO couple_period_daily_logs (
                     couple_room_id, log_date, flow_level, flow_intent, flow_source, created_by, updated_at
@@ -2897,7 +2933,12 @@ async function resolvePendingFlow(req, res) {
                 [coupleRoomId, dateStr, intent, userId]
             );
             await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
+            return { ok: true };
         });
+
+        if (txOut?.errorStatus) {
+            return res.status(txOut.errorStatus).json({ error: txOut.errorMsg });
+        }
 
         const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, tzOffset, todayYmd);
 
@@ -3045,20 +3086,28 @@ async function toggleCycleStart(req, res) {
 
             let active = false;
             if (existing.rows.length > 0) {
-                // Undo start: clear flow_level & flow_intent on this cycle's bleeding span (preserving symptoms/moods!)
+                // Undo start: clear flow_level & flow_intent on this cycle's bounded bleeding span
+                // (preserving symptoms/moods and unrelated midcycle logs!) so open cycles don't resurrect at day 2.
                 const cycleRow = existing.rows[0];
-                const spanEnd = cycleRow.end_date || dateStr;
+                const spanEnd = await resolveCycleClearSpanEnd(
+                    client,
+                    coupleRoomId,
+                    cycleRow.start_date,
+                    cycleRow.end_date
+                );
                 await client.query(
                     `UPDATE couple_period_daily_logs
                      SET flow_level = 0, flow_intent = NULL, updated_at = NOW()
                      WHERE couple_room_id = $1
                        AND log_date >= $2::date
-                       AND log_date <= $3::date`,
+                       AND log_date <= $3::date
+                       AND flow_level > 0
+                       AND (flow_intent IS NULL OR flow_intent <> 'midcycle')`,
                     [coupleRoomId, cycleRow.start_date, spanEnd]
                 );
                 active = false;
             } else {
-                // Guard against creating duplicate start < 15 days from previous cycle unless explicit intent
+                // Explicit user action via "Mark cycle start" button records flow_intent = 'new_cycle'
                 await client.query(
                     `INSERT INTO couple_period_daily_logs (
                         couple_room_id, log_date, flow_level, flow_intent, flow_source, created_by, updated_at
@@ -3345,14 +3394,21 @@ async function deleteCycle(req, res) {
             );
             if (cRes.rows.length > 0) {
                 const cyc = cRes.rows[0];
-                const endSpan = cyc.end_date || addDaysYMD(cyc.start_date, PERIOD_THRESHOLDS.AUTO_EXTEND_MAX_DAY - 1);
-                // Clear flow logs for the deleted cycle (keep symptoms/moods!) so rebuild won't resurrect it
+                const endSpan = await resolveCycleClearSpanEnd(
+                    client,
+                    coupleRoomId,
+                    cyc.start_date,
+                    cyc.end_date
+                );
+                // Clear flow logs for the deleted cycle (keep symptoms/moods & midcycle logs!) so rebuild won't resurrect it
                 await client.query(
                     `UPDATE couple_period_daily_logs
                      SET flow_level = 0, flow_intent = NULL, updated_at = NOW()
                      WHERE couple_room_id = $1
                        AND log_date >= $2::date
-                       AND log_date <= $3::date`,
+                       AND log_date <= $3::date
+                       AND flow_level > 0
+                       AND (flow_intent IS NULL OR flow_intent <> 'midcycle')`,
                     [coupleRoomId, cyc.start_date, endSpan]
                 );
             }
@@ -3417,6 +3473,7 @@ module.exports = {
     rebuildCyclesFromLogs,
     withPeriodTx,
     resolveTodayYmd,
+    resolveCycleClearSpanEnd,
     normalizeYMD,
     diffDaysYMD,
     addDaysYMD,

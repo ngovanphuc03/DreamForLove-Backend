@@ -11,7 +11,15 @@ const {
     buildDayTimeline,
     buildPartnerCareForecast,
 } = require('../src/services/periodCycleEngine');
-const { detectBbtShift, evaluateFIGOHealth, calculatePeriodStatus } = require('../src/controllers/period.controller');
+const {
+    detectBbtShift,
+    evaluateFIGOHealth,
+    calculatePeriodStatus,
+    resolveTodayYmd,
+    withPeriodTx,
+    resolveCycleClearSpanEnd,
+    rebuildCyclesFromLogs,
+} = require('../src/controllers/period.controller');
 
 describe('periodCycleEngine — Pure Idempotent Cycle Engine (Plan v2)', () => {
     test('1. Single-day forgotten log NEVER poisons period duration even after 4+ days', () => {
@@ -272,5 +280,152 @@ describe('periodCycleEngine — Pure Idempotent Cycle Engine (Plan v2)', () => {
         });
         expect(res.status).toBe('in_expected_window');
         expect(res.daysLate).toBe(1);
+    });
+
+    test('11. Timezone boundary 00:30 VN (UTC 17:30 prev day): resolveTodayYmd, open/closed & daysLate match VN date', () => {
+        // 2026-12-19 00:30:00+07:00 === 2026-12-18T17:30:00Z
+        const utcInstant = new Date('2026-12-18T17:30:00.000Z');
+        const resolved = resolveTodayYmd({
+            headers: {
+                'x-timezone-offset': '420',
+                'x-client-date': '2026-12-19',
+            },
+            body: {},
+            query: {},
+        }, 420, utcInstant);
+        expect(resolved.todayYmd).toBe('2026-12-19');
+        expect(resolved.tzOffset).toBe(420);
+
+        // Tampered/stale clientDate > 1 day away falls back to offsetToday (2026-12-19)
+        const clamped = resolveTodayYmd({
+            headers: {
+                'x-timezone-offset': '420',
+                'x-client-date': '2026-12-10',
+            },
+            body: {},
+            query: {},
+        }, 420, utcInstant);
+        expect(clamped.todayYmd).toBe('2026-12-19');
+
+        // Open vs inferred closed window uses VN date (2026-12-19): flow on Dec 16 -> 3 days ago -> closed ('inferred')
+        const closedRes = computeCyclesFromLogs({
+            logs: [{ log_date: '2026-12-15', flow_level: 2 }, { log_date: '2026-12-16', flow_level: 2 }],
+            existingCycles: [],
+            todayYmd: resolved.todayYmd,
+        });
+        expect(closedRes.cycles[0].endSource).toBe('inferred');
+
+        // Flow on Dec 17 -> 2 days ago -> still open ('open')
+        const openRes = computeCyclesFromLogs({
+            logs: [{ log_date: '2026-12-15', flow_level: 2 }, { log_date: '2026-12-17', flow_level: 2 }],
+            existingCycles: [],
+            todayYmd: resolved.todayYmd,
+        });
+        expect(openRes.cycles[0].endSource).toBe('open');
+
+        // daysLate computed against VN date 2026-12-19 (last period 2026-11-19, len 28 -> due Dec 17 -> 2 days late)
+        const lateStatus = calculatePeriodStatus('2026-11-19', 28, 5, {
+            todayYmd: resolved.todayYmd,
+            stdDev: 0.5,
+        });
+        expect(lateStatus.status).toBe('late');
+        expect(lateStatus.daysLate).toBe(2);
+    });
+
+    test('12. Concurrent withPeriodTx mutations acquire room advisory lock and execute sequentially without deadlock', async () => {
+        const events = [];
+        let lockHeld = false;
+        const waiters = [];
+
+        const mockPool = {
+            connect: async () => ({
+                query: async (sql) => {
+                    if (sql === 'BEGIN') {
+                        events.push('BEGIN');
+                        return { rows: [] };
+                    }
+                    if (String(sql).includes('pg_advisory_xact_lock')) {
+                        if (lockHeld) {
+                            await new Promise(resolve => waiters.push(resolve));
+                        }
+                        lockHeld = true;
+                        events.push('LOCK');
+                        return { rows: [] };
+                    }
+                    if (sql === 'COMMIT') {
+                        events.push('COMMIT');
+                        lockHeld = false;
+                        const next = waiters.shift();
+                        if (next) next();
+                        return { rows: [] };
+                    }
+                    if (sql === 'ROLLBACK') {
+                        events.push('ROLLBACK');
+                        lockHeld = false;
+                        const next = waiters.shift();
+                        if (next) next();
+                        return { rows: [] };
+                    }
+                    return { rows: [] };
+                },
+                release: () => events.push('RELEASE'),
+            }),
+        };
+
+        await Promise.all([
+            withPeriodTx(mockPool, 'room-1', async () => {
+                events.push('WORK_A_START');
+                await new Promise(resolve => setTimeout(resolve, 25));
+                events.push('WORK_A_END');
+            }),
+            withPeriodTx(mockPool, 'room-1', async () => {
+                events.push('WORK_B_START');
+                events.push('WORK_B_END');
+            }),
+        ]);
+
+        // WORK_A must completely finish & COMMIT before WORK_B starts!
+        expect(events.indexOf('WORK_A_END')).toBeLessThan(events.indexOf('WORK_B_START'));
+        expect(events.indexOf('COMMIT')).toBeLessThan(events.indexOf('WORK_B_START'));
+    });
+
+    test('13. Open-cycle clear span bounds correctly so undo/delete clears days 2..N without touching next cycle', async () => {
+        const mockClientNoNext = { query: async () => ({ rows: [] }) };
+        expect(await resolveCycleClearSpanEnd(mockClientNoNext, 'room-1', '2026-12-01', null))
+            .toBe('2026-12-14'); // MAX_PERIOD_DURATION=14 -> +13
+
+        const mockClientWithNext = { query: async () => ({ rows: [{ start_date: '2026-12-10' }] }) };
+        expect(await resolveCycleClearSpanEnd(mockClientWithNext, 'room-1', '2026-12-01', null))
+            .toBe('2026-12-09'); // capped day before next cycle start
+
+        // Closed cycle always uses its own end_date
+        expect(await resolveCycleClearSpanEnd(mockClientWithNext, 'room-1', '2026-12-01', '2026-12-04'))
+            .toBe('2026-12-04');
+
+        // rebuildCyclesFromLogs reports newly added cycle starts (for autoNewCycle undo toast)
+        const mockRebuildClient = {
+            query: async (sql) => {
+                const s = String(sql);
+                if (s.includes('FROM couple_period_daily_logs')) {
+                    return {
+                        rows: [
+                            { log_date: '2026-11-01', flow_level: 2, flow_intent: null, flow_source: 'user' },
+                            { log_date: '2026-11-03', flow_level: 2, flow_intent: null, flow_source: 'user' },
+                            { log_date: '2026-11-25', flow_level: 2, flow_intent: null, flow_source: 'user' },
+                        ],
+                    };
+                }
+                if (s.includes('FROM couple_period_cycles')) {
+                    return {
+                        rows: [
+                            { id: 'c1', start_date: '2026-11-01', end_date: '2026-11-03', end_source: 'inferred', start_source: 'log', notes: 'keep' },
+                        ],
+                    };
+                }
+                return { rows: [] };
+            },
+        };
+        const rebuilt = await rebuildCyclesFromLogs(mockRebuildClient, 'room-1', 'u1', '2026-11-25');
+        expect(rebuilt.addedCycleStarts).toEqual(['2026-11-25']);
     });
 });
