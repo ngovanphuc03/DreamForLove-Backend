@@ -15,6 +15,7 @@ const {
     buildPredictionMeta,
     buildDayTimeline,
     buildPartnerCareForecast,
+    tagNewClusterStarts,
 } = require('../services/periodCycleEngine');
 
 let tablesEnsured = false;
@@ -54,7 +55,10 @@ async function ensurePeriodTables(pool) {
                 ADD COLUMN IF NOT EXISTS pill_reminder_time VARCHAR(5) NOT NULL DEFAULT '21:00',
                 ADD COLUMN IF NOT EXISTS luteal_length_override INT,
                 ADD COLUMN IF NOT EXISTS share_intimacy_with_partner BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS local_reminders_valid_until TIMESTAMPTZ DEFAULT NULL;
+                ADD COLUMN IF NOT EXISTS local_reminders_valid_until TIMESTAMPTZ DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS is_irregular BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN IF NOT EXISTS late_snooze_until DATE DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS last_prompt_dismissed_date DATE DEFAULT NULL;
 
             ALTER TABLE couple_period_cycles
                 ADD COLUMN IF NOT EXISTS end_source VARCHAR(8) NOT NULL DEFAULT 'open',
@@ -1092,6 +1096,14 @@ function filterPeriodResponseForViewer(payload, { isOwner, shareLevel = 'gentle'
         clone.symptomPatterns = [];
         clone.pendingFlowConfirmations = [];
         clone.notes = '';
+        // Amendment #3: uniformly hide flexibility/snooze metadata in gentle mode
+        clone.isIrregular = false;
+        clone.lateSnoozeUntil = null;
+        clone.snoozedUntil = null;
+        clone.lastPromptDismissedDate = null;
+        if (clone.predictionMeta && typeof clone.predictionMeta === 'object') {
+            clone.predictionMeta = { ...clone.predictionMeta, isIrregular: false };
+        }
         if (Array.isArray(clone.dayTimeline)) {
             clone.dayTimeline = clone.dayTimeline.map((entry) => ({
                 ...entry,
@@ -1231,13 +1243,24 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
     const fatiguePenalty = (todayPainLevel * 6) +
         (todaySymptoms.some(s => String(s).toLowerCase().includes('mệt') || String(s).toLowerCase().includes('mất ngủ') || String(s).toLowerCase().includes('chóng')) ? 8 : 0);
 
-    // CHECK FOR LATE / IN-EXPECTED-WINDOW PERIOD
+    // CHECK FOR LATE / SNOOZED / IN-EXPECTED-WINDOW PERIOD
     if (daysSinceLast >= effectiveCycleLength) {
         const daysLate = daysSinceLast - effectiveCycleLength;
         const normalizedDay = daysSinceLast + 1;
         const stdDevVal = Number.isFinite(Number(options.stdDev)) ? Number(options.stdDev) : 0;
-        const withinExpected = daysLate > 0 && stdDevVal >= 1.0 && daysLate <= Math.ceil(stdDevVal);
-        const statusCode = withinExpected ? 'in_expected_window' : 'late';
+        const isIrregular = Boolean(options.isIrregular);
+        const snoozeUntilYmd = normalizeYMD(options.lateSnoozeUntil);
+        // Amendment #1: Direct YYYY-MM-DD comparison (zero diffDays sign ambiguity)
+        const isSnoozed = Boolean(snoozeUntilYmd && todayYmd <= snoozeUntilYmd);
+        const longLateCheckIn = daysLate >= 7;
+        const withinExpected = daysLate > 0 && (
+            isIrregular
+                ? daysLate <= Math.max(4, Math.ceil(stdDevVal))
+                : (stdDevVal >= 1.0 && daysLate <= Math.ceil(stdDevVal))
+        );
+        const statusCode = isSnoozed
+            ? 'snoozed_waiting'
+            : (withinExpected ? 'in_expected_window' : 'late');
         return {
             configured: true,
             lastPeriodDate: lastPeriodDateFormatted,
@@ -1250,11 +1273,16 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
             ovulationDay,
             fertileWindowStart,
             fertileWindowEnd,
-            phase: withinExpected ? 'luteal' : 'late',
-            phaseName: withinExpected
-                ? 'Trong khoảng dự kiến'
-                : (daysLate === 0 ? 'Dự Kiến Đến Kỳ' : 'Chậm Kinh'),
-            phaseEmoji: withinExpected ? '🌷' : '⚠️',
+            phase: (isSnoozed || withinExpected) ? 'luteal' : 'late',
+            phaseName: isSnoozed
+                ? 'Đang chờ kỳ ghé'
+                : (withinExpected
+                    ? 'Trong khoảng dự kiến'
+                    : (daysLate === 0 ? 'Dự Kiến Đến Kỳ' : 'Chậm Kinh')),
+            phaseEmoji: (isSnoozed || withinExpected) ? '🌷' : '⚠️',
+            snoozedUntil: isSnoozed ? snoozeUntilYmd : null,
+            longLateCheckIn,
+            isIrregular,
             fertility: 'low',
             fertilityLabel: 'Thấp (Biến động)',
             fertilityChancePercent: 3,
@@ -1503,7 +1531,9 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
                 female_user_id, share_level, hidden_for_room, tracking_goal, tz_offset_minutes,
                 reminder_enabled, reminder_days_before, reminder_ovulation, reminder_late,
                 reminder_partner_before, reminder_hour, pill_reminder_enabled, pill_reminder_time,
-                luteal_length_override, share_intimacy_with_partner, updated_at
+                luteal_length_override, share_intimacy_with_partner,
+                is_irregular, late_snooze_until::text as late_snooze_until,
+                last_prompt_dismissed_date::text as last_prompt_dismissed_date, updated_at
          FROM couple_period_settings
          WHERE couple_room_id = $1`,
         [coupleRoomId]
@@ -1558,6 +1588,9 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
             message: 'Chưa thiết lập ngày chu kỳ',
             settingsCycleLength: row?.cycle_length || 28,
             settingsPeriodDuration: row?.period_duration || 5,
+            isIrregular: Boolean(row?.is_irregular),
+            lateSnoozeUntil: null,
+            lastPromptDismissedDate: null,
             femaleUserId,
             isCurrentUserFemale,
             shareLevel,
@@ -1650,6 +1683,8 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
             tzOffsetMinutes,
             lutealLength: lutealInfo.length,
             stdDev: cycleStats.stdDev || 0,
+            isIrregular: Boolean(row?.is_irregular),
+            lateSnoozeUntil: row?.late_snooze_until || null,
             biomarkerOvulationYmd,
             trackingGoal,
             todayPainLevel: todayLog?.pain_level ?? 0,
@@ -1777,6 +1812,7 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         isDynamicShifted: fusedStatus.isDynamicShifted,
         biomarkerNote,
         unreliableSingleDayCount: cycleStats.unreliableSingleDayCount || 0,
+        isIrregular: Boolean(row?.is_irregular),
     });
     const dayTimeline = buildDayTimeline({
         todayYmd,
@@ -1802,6 +1838,9 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         asOfDate: todayYmd,
         settingsCycleLength: row.cycle_length || 28,
         settingsPeriodDuration: row.period_duration || 5,
+        isIrregular: Boolean(row?.is_irregular),
+        lateSnoozeUntil: row?.late_snooze_until || null,
+        lastPromptDismissedDate: row?.last_prompt_dismissed_date || null,
         advice: isCurrentUserFemale !== false
             ? (fusedStatus.adviceForSelf || fusedStatus.advice)
             : (fusedStatus.adviceForPartner || fusedStatus.advice),
@@ -1924,6 +1963,10 @@ async function updatePeriodSettings(req, res) {
             share_intimacy_with_partner,
             lutealLengthOverride: rawLutealOverride,
             luteal_length_override,
+            isIrregular: rawIsIrregular,
+            is_irregular,
+            prefillDurationDays: rawPrefillDuration,
+            prefill_duration_days,
         } = req.body || {};
 
         const lastPeriodDate = rawLastPeriodDate ?? last_period_date;
@@ -1960,6 +2003,11 @@ async function updatePeriodSettings(req, res) {
             ? null
             : clampInt(rawLuteal, PERIOD_THRESHOLDS.LUTEAL_MIN, PERIOD_THRESHOLDS.LUTEAL_MAX, 14);
 
+        const rawIrregVal = rawIsIrregular ?? is_irregular;
+        const hasIrregularField = typeof rawIrregVal === 'boolean';
+        const isIrregularParam = hasIrregularField ? rawIrregVal : null;
+        const prefillDurationDays = (rawPrefillDuration ?? prefill_duration_days) === true;
+
         const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
         const targetFemaleId = (asFemale === true || asFemale === 'true') ? userId : (assignedFemaleId || userId);
         const effectiveStartYmd = parsedStartYmd || normalizeYMD(existingSettings?.last_period_date);
@@ -1972,12 +2020,13 @@ async function updatePeriodSettings(req, res) {
                 `INSERT INTO couple_period_settings (
                     couple_room_id, last_period_date, cycle_length, period_duration, notes,
                     female_user_id, share_level, hidden_for_room, tracking_goal, tz_offset_minutes,
-                    share_intimacy_with_partner, luteal_length_override, updated_at
+                    share_intimacy_with_partner, luteal_length_override, is_irregular, updated_at
                  )
                  VALUES (
                     $1, $2, $3, $4, $5, $6, COALESCE($7, 'gentle'), COALESCE($8, FALSE), COALESCE($9, 'health'), $10,
                     CASE WHEN COALESCE($7, 'gentle') = 'detailed' THEN COALESCE($11, FALSE) ELSE FALSE END,
                     $12,
+                    COALESCE($15, FALSE),
                     NOW()
                  )
                  ON CONFLICT (couple_room_id)
@@ -1997,6 +2046,8 @@ async function updatePeriodSettings(req, res) {
                         ELSE FALSE
                     END,
                     luteal_length_override = CASE WHEN $14 THEN $12 ELSE couple_period_settings.luteal_length_override END,
+                    is_irregular = COALESCE($15, couple_period_settings.is_irregular),
+                    late_snooze_until = CASE WHEN $13 THEN NULL ELSE couple_period_settings.late_snooze_until END,
                     updated_at = NOW()`,
                 [
                     coupleRoomId,
@@ -2013,6 +2064,7 @@ async function updatePeriodSettings(req, res) {
                     lutealOverrideVal,
                     dateActuallyChanged,
                     hasLutealField,
+                    isIrregularParam,
                 ]
             );
 
@@ -2055,7 +2107,7 @@ async function updatePeriodSettings(req, res) {
                     }
                 }
 
-                // Back the new start date with an auto log row so future rebuilds NEVER delete it!
+                // Back the new start date with an auto log row (never overwrite existing user flow_level!)
                 await client.query(
                     `INSERT INTO couple_period_daily_logs (
                         couple_room_id, log_date, flow_level, flow_intent, flow_source, created_by, updated_at
@@ -2063,7 +2115,11 @@ async function updatePeriodSettings(req, res) {
                      VALUES ($1, $2, 2, 'new_cycle', 'auto', $3, NOW())
                      ON CONFLICT (couple_room_id, log_date)
                      DO UPDATE SET
-                        flow_level = GREATEST(couple_period_daily_logs.flow_level, 2),
+                        flow_level = CASE
+                            WHEN couple_period_daily_logs.flow_source = 'user' AND couple_period_daily_logs.flow_level > 0
+                                THEN couple_period_daily_logs.flow_level
+                            ELSE GREATEST(couple_period_daily_logs.flow_level, 2)
+                        END,
                         flow_intent = 'new_cycle',
                         flow_source = CASE
                             WHEN couple_period_daily_logs.flow_level > 0 THEN couple_period_daily_logs.flow_source
@@ -2072,6 +2128,37 @@ async function updatePeriodSettings(req, res) {
                         updated_at = NOW()`,
                     [coupleRoomId, parsedStartYmd, userId]
                 );
+
+                // Amendment #2: Optional prefill of consecutive bleeding days [start+1 .. min(start+dur-1, today)]
+                // Strictly preserves any existing user-entered flow_level > 0 rows!
+                if (prefillDurationDays && pDur >= 2) {
+                    const maxFill = addDaysYMD(parsedStartYmd, pDur - 1);
+                    const fillEnd = maxFill <= todayYmd ? maxFill : todayYmd;
+                    const fillSpan = diffDaysYMD(parsedStartYmd, fillEnd);
+                    for (let offset = 1; offset <= fillSpan; offset++) {
+                        const d = addDaysYMD(parsedStartYmd, offset);
+                        await client.query(
+                            `INSERT INTO couple_period_daily_logs (
+                                couple_room_id, log_date, flow_level, flow_intent, flow_source, created_by, updated_at
+                             )
+                             VALUES ($1, $2, 2, NULL, 'auto', $3, NOW())
+                             ON CONFLICT (couple_room_id, log_date)
+                             DO UPDATE SET
+                                flow_level = CASE
+                                    WHEN couple_period_daily_logs.flow_source = 'user' AND couple_period_daily_logs.flow_level > 0
+                                        THEN couple_period_daily_logs.flow_level
+                                    ELSE 2
+                                END,
+                                flow_source = CASE
+                                    WHEN couple_period_daily_logs.flow_source = 'user' AND couple_period_daily_logs.flow_level > 0
+                                        THEN 'user'
+                                    ELSE 'auto'
+                                END,
+                                updated_at = NOW()`,
+                            [coupleRoomId, d, userId]
+                        );
+                    }
+                }
 
                 await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
             }
@@ -2230,6 +2317,58 @@ async function ackLocalReminders(req, res) {
     } catch (err) {
         logger.error('Error in ackLocalReminders:', err);
         return res.status(500).json({ error: 'Không cập nhật được trạng thái lịch nhắc' });
+    }
+}
+
+/**
+ * POST /api/couple/period/snooze-late
+ * Lets the female owner defer late-period alerts by 2, 3, or 5 days or dismiss today's proactive card.
+ */
+async function snoozeLatePeriod(req, res) {
+    try {
+        const pool = getPool();
+        const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
+        const userId = req.dbUser?.id || req.user?.id;
+        if (!coupleRoomId) {
+            return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
+        }
+
+        await ensurePeriodTables(pool);
+        const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, userId);
+        if (!ownerCtx.isOwner) {
+            return res.status(403).json({ error: 'Chỉ bạn nữ mới có quyền hoãn nhắc kỳ kinh' });
+        }
+
+        const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
+        const dismissPrompt = req.body?.dismissPrompt === true || req.body?.dismiss_prompt === true;
+
+        if (dismissPrompt) {
+            await pool.query(
+                `UPDATE couple_period_settings
+                 SET last_prompt_dismissed_date = $2::date, updated_at = NOW()
+                 WHERE couple_room_id = $1`,
+                [coupleRoomId, todayYmd]
+            );
+        } else {
+            const allowedDays = [2, 3, 5];
+            const rawDays = parseInt(req.body?.days, 10);
+            const days = allowedDays.includes(rawDays) ? rawDays : 2;
+            const snoozeUntil = addDaysYMD(todayYmd, days);
+            await pool.query(
+                `UPDATE couple_period_settings
+                 SET late_snooze_until = $2::date,
+                     last_prompt_dismissed_date = $3::date,
+                     updated_at = NOW()
+                 WHERE couple_room_id = $1`,
+                [coupleRoomId, snoozeUntil, todayYmd]
+            );
+        }
+
+        const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, tzOffset, todayYmd);
+        return res.json({ success: true, period: snapshot });
+    } catch (err) {
+        logger.error('Error in snoozeLatePeriod:', err);
+        return res.status(500).json({ error: 'Không thể cập nhật trạng thái chờ kỳ' });
     }
 }
 
@@ -2823,6 +2962,14 @@ async function upsertDailyLog(req, res) {
 
             // Only rebuild cycles when bleeding state or flow intent actually changed!
             let rebuiltResult = null;
+            if (flow > 0) {
+                await client.query(
+                    `UPDATE couple_period_settings
+                     SET late_snooze_until = NULL, updated_at = NOW()
+                     WHERE couple_room_id = $1 AND late_snooze_until IS NOT NULL`,
+                    [coupleRoomId]
+                );
+            }
             if (flow !== prevFlow || nextFlowIntent !== prevIntent) {
                 rebuiltResult = await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
             }
@@ -3122,6 +3269,12 @@ async function toggleCycleStart(req, res) {
                     [coupleRoomId, dateStr, userId]
                 );
                 active = true;
+                await client.query(
+                    `UPDATE couple_period_settings
+                     SET late_snooze_until = NULL, updated_at = NOW()
+                     WHERE couple_room_id = $1 AND late_snooze_until IS NOT NULL`,
+                    [coupleRoomId]
+                );
             }
 
             await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
@@ -3308,27 +3461,57 @@ async function bulkEditPeriodDays(req, res) {
     const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
 
     try {
-        await withPeriodTx(pool, coupleRoomId, async (client) => {
+        const rebuiltResult = await withPeriodTx(pool, coupleRoomId, async (client) => {
+            // Amendment #4: Smartly auto-tag brand-new cycle starts (>= 15d after previous start)
+            let autoNewStarts = new Set();
+            if (addDates.length > 0) {
+                const [existingLogsRes, existingCyclesRes] = await Promise.all([
+                    client.query(
+                        `SELECT log_date::text as log_date FROM couple_period_daily_logs
+                         WHERE couple_room_id = $1 AND flow_level > 0`,
+                        [coupleRoomId]
+                    ),
+                    client.query(
+                        `SELECT start_date::text as start_date FROM couple_period_cycles
+                         WHERE couple_room_id = $1 ORDER BY start_date ASC`,
+                        [coupleRoomId]
+                    ),
+                ]);
+                const removeSet = new Set(removeDates);
+                const remainingExistingFlows = existingLogsRes.rows
+                    .map(r => r.log_date)
+                    .filter(d => !removeSet.has(d));
+                const remainingStarts = existingCyclesRes.rows
+                    .map(r => r.start_date)
+                    .filter(d => !removeSet.has(d));
+                autoNewStarts = new Set(
+                    tagNewClusterStarts(addDates, remainingExistingFlows, remainingStarts)
+                );
+            }
+
             for (const d of addDates) {
+                const autoIntent = autoNewStarts.has(d) ? 'new_cycle' : null;
                 await client.query(
                     `INSERT INTO couple_period_daily_logs (
-                        couple_room_id, log_date, flow_level, flow_source, created_by, updated_at
+                        couple_room_id, log_date, flow_level, flow_intent, flow_source, created_by, updated_at
                      )
-                     VALUES ($1, $2, 2, 'user', $3, NOW())
+                     VALUES ($1, $2, 2, $4, 'user', $3, NOW())
                      ON CONFLICT (couple_room_id, log_date)
                      DO UPDATE SET
                         flow_level = GREATEST(couple_period_daily_logs.flow_level, 2),
                         flow_intent = CASE
+                            WHEN $4 IS NOT NULL THEN $4
                             WHEN couple_period_daily_logs.flow_intent = 'midcycle' THEN NULL
                             ELSE couple_period_daily_logs.flow_intent
                         END,
                         flow_source = 'user',
                         updated_at = NOW()`,
-                    [coupleRoomId, d, userId]
+                    [coupleRoomId, d, userId, autoIntent]
                 );
             }
 
             if (removeDates.length > 0) {
+                // Strictly preserve symptoms, moods, intimacy logs!
                 await client.query(
                     `UPDATE couple_period_daily_logs
                      SET flow_level = 0, flow_intent = NULL, updated_at = NOW()
@@ -3337,8 +3520,18 @@ async function bulkEditPeriodDays(req, res) {
                 );
             }
 
-            await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
+            if (addDates.length > 0) {
+                await client.query(
+                    `UPDATE couple_period_settings
+                     SET late_snooze_until = NULL, updated_at = NOW()
+                     WHERE couple_room_id = $1 AND late_snooze_until IS NOT NULL`,
+                    [coupleRoomId]
+                );
+            }
+
+            return rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
         });
+        req._bulkPendingFlows = rebuiltResult?.pendingFlowConfirmations || [];
     } catch (err) {
         logger.error('Error in bulkEditPeriodDays:', err);
         return res.status(500).json({ error: 'Không thể lưu chỉnh sửa nhiều ngày kinh' });
@@ -3361,6 +3554,7 @@ async function bulkEditPeriodDays(req, res) {
         success: true,
         period: snapshot,
         stats: snapshot.cycleStats,
+        pendingFlowConfirmations: req._bulkPendingFlows || [],
     });
 }
 
@@ -3446,6 +3640,7 @@ module.exports = {
     updatePeriodSettings,
     updatePeriodReminders,
     ackLocalReminders,
+    snoozeLatePeriod,
     sendPeriodSOS,
     sendPeriodCare,
     setPeriodRole,

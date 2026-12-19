@@ -41,6 +41,7 @@ async function runPeriodReminderSweep(now = new Date()) {
                 cps.reminder_enabled, cps.reminder_days_before, cps.reminder_ovulation,
                 cps.reminder_late, cps.reminder_partner_before, cps.reminder_hour,
                 cps.local_reminders_valid_until,
+                cps.is_irregular, cps.late_snooze_until::text as late_snooze_until,
                 cr.user_a_id, cr.user_b_id,
                 ua.fcm_token AS user_a_fcm, ua.display_name AS user_a_name,
                 ub.fcm_token AS user_b_fcm, ub.display_name AS user_b_name
@@ -103,7 +104,10 @@ async function runPeriodReminderSweep(now = new Date()) {
                     body: 'Nếu kỳ dâu đã ghé, mở LOVE+ đánh dấu ngày bắt đầu để lịch luôn chuẩn xác nhé!',
                 });
             }
-            if (row.reminder_late !== false && snapshot.status === 'late' && (snapshot.daysLate === 1 || snapshot.daysLate === 3)) {
+            const isLateSnoozed = Boolean(
+                row.late_snooze_until && todayYmd <= String(row.late_snooze_until).slice(0, 10)
+            );
+            if (!isLateSnoozed && row.reminder_late !== false && snapshot.status === 'late' && (snapshot.daysLate === 1 || snapshot.daysLate === 3)) {
                 pushes.push({
                     kind: `period_late_${snapshot.daysLate}`,
                     targetDate: todayYmd,

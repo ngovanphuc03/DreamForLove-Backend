@@ -7,6 +7,7 @@ const {
     updatePeriodSettings,
     updatePeriodReminders,
     ackLocalReminders,
+    snoozeLatePeriod,
     sendPeriodSOS,
     sendPeriodCare,
     setPeriodRole,
@@ -28,6 +29,7 @@ router.get('/', getPeriodData);
 router.put('/', updatePeriodSettings);
 router.put('/reminders', updatePeriodReminders);
 router.put('/reminders/ack', ackLocalReminders);
+router.post('/snooze-late', snoozeLatePeriod);
 router.post('/sos', sendPeriodSOS);
 router.post('/care', sendPeriodCare);
 router.post('/role', setPeriodRole);

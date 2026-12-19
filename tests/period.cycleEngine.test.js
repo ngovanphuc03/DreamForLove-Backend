@@ -10,6 +10,7 @@ const {
     buildPredictionMeta,
     buildDayTimeline,
     buildPartnerCareForecast,
+    tagNewClusterStarts,
 } = require('../src/services/periodCycleEngine');
 const {
     detectBbtShift,
@@ -19,6 +20,7 @@ const {
     withPeriodTx,
     resolveCycleClearSpanEnd,
     rebuildCyclesFromLogs,
+    filterPeriodResponseForViewer,
 } = require('../src/controllers/period.controller');
 
 describe('periodCycleEngine — Pure Idempotent Cycle Engine (Plan v2)', () => {
@@ -427,5 +429,134 @@ describe('periodCycleEngine — Pure Idempotent Cycle Engine (Plan v2)', () => {
         };
         const rebuilt = await rebuildCyclesFromLogs(mockRebuildClient, 'room-1', 'u1', '2026-11-25');
         expect(rebuilt.addedCycleStarts).toEqual(['2026-11-25']);
+    });
+
+    test('14. Irregular cycle widens prediction window >= 4d and softens late alerts until past tolerance', () => {
+        const meta = buildPredictionMeta({
+            predictLengths: [27, 30, 32, 26],
+            stdDev: 2.5,
+            effectiveCycleLength: 29,
+            lutealInfo: { length: 14, source: 'default', sampleCount: 0 },
+            nextPeriodDate: '2026-12-30',
+            isIrregular: true,
+        });
+        expect(meta.isIrregular).toBe(true);
+        expect(meta.windowRadiusDays).toBeGreaterThanOrEqual(4);
+        expect(meta.confidenceLabel).toBe('Biến động tự nhiên');
+        expect(meta.reasons.some(r => r.includes('không đều'))).toBe(true);
+
+        const day2Late = calculatePeriodStatus('2026-12-01', 28, 5, {
+            todayYmd: '2026-12-31', // daysSinceLast=30 -> daysLate=2
+            stdDev: 1.0,
+            isIrregular: true,
+        });
+        expect(day2Late.status).toBe('in_expected_window');
+        expect(day2Late.phase).toBe('luteal');
+    });
+
+    test('15. lateSnoozeUntil uses safe YYYY-MM-DD compare, sets snoozed_waiting & flags longLateCheckIn >= 7d', () => {
+        const snoozed = calculatePeriodStatus('2026-11-20', 28, 5, {
+            todayYmd: '2026-12-20', // due Dec 18 -> 2d late
+            lateSnoozeUntil: '2026-12-22',
+        });
+        expect(snoozed.status).toBe('snoozed_waiting');
+        expect(snoozed.phase).toBe('luteal');
+        expect(snoozed.snoozedUntil).toBe('2026-12-22');
+        expect(snoozed.longLateCheckIn).toBe(false);
+
+        const longLateSnoozed = calculatePeriodStatus('2026-11-10', 28, 5, {
+            todayYmd: '2026-12-17', // due Dec 08 -> 9d late
+            lateSnoozeUntil: '2026-12-19',
+        });
+        expect(longLateSnoozed.status).toBe('snoozed_waiting');
+        expect(longLateSnoozed.longLateCheckIn).toBe(true);
+
+        // Gentle partner response MUST uniformly hide irregular/snooze metadata
+        const gentle = filterPeriodResponseForViewer({
+            configured: true,
+            isIrregular: true,
+            lateSnoozeUntil: '2026-12-22',
+            snoozedUntil: '2026-12-22',
+            lastPromptDismissedDate: '2026-12-20',
+            predictionMeta: { isIrregular: true, windowRadiusDays: 4 },
+        }, { isOwner: false, shareLevel: 'gentle', hiddenForRoom: false });
+        expect(gentle.isIrregular).toBe(false);
+        expect(gentle.lateSnoozeUntil).toBeNull();
+        expect(gentle.snoozedUntil).toBeNull();
+        expect(gentle.lastPromptDismissedDate).toBeNull();
+        expect(gentle.predictionMeta.isIrregular).toBe(false);
+    });
+
+    test('16. tagNewClusterStarts enforces diffDays >= 15 (STORE_MIN_CYCLE) and skips attached extensions', () => {
+        // Cluster 1 attaches to existing 2026-12-03 (gap 1 <= 3) -> NOT tagged
+        // Cluster 2 starts 2026-12-15 (14d after 2026-12-01 < 15) -> NOT tagged
+        // Cluster 3 starts 2026-12-16 (15d after 2026-12-01 >= 15) -> TAGGED!
+        expect(tagNewClusterStarts(
+            ['2026-12-04', '2026-12-05'],
+            ['2026-12-01', '2026-12-02', '2026-12-03'],
+            ['2026-12-01']
+        )).toEqual([]);
+
+        expect(tagNewClusterStarts(
+            ['2026-12-15', '2026-12-16'],
+            ['2026-12-01', '2026-12-02', '2026-12-03'],
+            ['2026-12-01']
+        )).toEqual([]);
+
+        expect(tagNewClusterStarts(
+            ['2026-12-16', '2026-12-17', '2026-12-18'],
+            ['2026-12-01', '2026-12-02', '2026-12-03'],
+            ['2026-12-01']
+        )).toEqual(['2026-12-16']);
+    });
+
+    test('17. snoozeLatePeriod enforces female owner 403 and updates snooze/dismiss cleanly', async () => {
+        const makeRes = () => {
+            const res = { statusCode: 200, body: null };
+            res.status = (c) => { res.statusCode = c; return res; };
+            res.json = (b) => { res.body = b; return res; };
+            return res;
+        };
+        const queries = [];
+        let isolatedSnooze;
+        jest.isolateModules(() => {
+            jest.doMock('../src/config/database', () => ({
+                getPool: () => ({
+                    query: async (sql, params) => {
+                        queries.push({ sql: String(sql), params });
+                        if (String(sql).includes('SELECT female_user_id')) {
+                            return { rows: [{ female_user_id: 'female-1', last_period_date: null, share_level: 'gentle', hidden_for_room: false }] };
+                        }
+                        if (String(sql).includes('SELECT last_period_date::text')) {
+                            return { rows: [{ female_user_id: 'female-1', last_period_date: null, cycle_length: 28, period_duration: 5, share_level: 'gentle', is_irregular: true }] };
+                        }
+                        return { rows: [] };
+                    },
+                }),
+            }));
+            ({ snoozeLatePeriod: isolatedSnooze } = require('../src/controllers/period.controller'));
+        });
+
+        // Partner rejected with 403
+        const r403 = makeRes();
+        await isolatedSnooze({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'male-1' },
+            body: { days: 2 },
+            headers: { 'x-client-date': '2026-12-19', 'x-timezone-offset': '420' },
+        }, r403);
+        expect(r403.statusCode).toBe(403);
+
+        // Female owner snoozes 2 days -> sets late_snooze_until = 2026-12-21
+        const rOk = makeRes();
+        await isolatedSnooze({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'female-1' },
+            body: { days: 2 },
+            headers: { 'x-client-date': '2026-12-19', 'x-timezone-offset': '420' },
+        }, rOk);
+        expect(rOk.statusCode).toBe(200);
+        expect(rOk.body.success).toBe(true);
+        expect(queries.some(q => q.sql.includes('late_snooze_until = $2::date') && q.params[1] === '2026-12-21')).toBe(true);
     });
 });
