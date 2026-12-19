@@ -52,7 +52,8 @@ describe('getMyRoom', () => {
     it('should return room:null when user has no couple room', async () => {
         mockQuery
             .mockResolvedValueOnce({ rows: [{ id: 'u1' }] })
-            .mockResolvedValueOnce({ rows: [] });
+            .mockResolvedValueOnce({ rows: [] })
+            .mockResolvedValueOnce({ rows: [] }); // recoverable room lookup
 
         const req = mockReq();
         const res = mockRes();
@@ -60,7 +61,7 @@ describe('getMyRoom', () => {
 
         await getMyRoom(req, res, next);
 
-        expect(res.json).toHaveBeenCalledWith({ room: null });
+        expect(res.json).toHaveBeenCalledWith({ room: null, recoverable_room: null });
     });
 
     it('should return 404 when user not found in DB', async () => {

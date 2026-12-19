@@ -4,6 +4,7 @@ const { getIO, isUserOnline } = require('../socket/socket.handler');
 const { sendPushNotification } = require('../config/firebase');
 const logger = require('../config/logger');
 const { awardLoveCoins, REWARD_PRESETS } = require('../services/loveCoinReward.service');
+const { fetchLinkPreview } = require('../services/linkPreview.service');
 
 // Premium limits removed — all features free for everyone
 
@@ -435,4 +436,17 @@ async function update(req, res, next) {
     }
 }
 
-module.exports = { list, create, markBought, updateClaimStatus, remove, update };
+// POST /api/wishlist/preview-link
+async function previewLink(req, res, next) {
+    try {
+        const result = await fetchLinkPreview(req.body.url);
+        return res.json(result);
+    } catch (err) {
+        if (err && err.code === 'INVALID_URL') {
+            return res.status(400).json({ error: err.message });
+        }
+        return next(err);
+    }
+}
+
+module.exports = { list, create, markBought, updateClaimStatus, remove, update, previewLink };

@@ -160,7 +160,7 @@ describe('Doodle Controller', () => {
         });
 
         it('should return 413 when strokes_data exceeds stroke limit', async () => {
-            const tooManyStrokes = Array.from({ length: 601 }, () => ({ points: [] }));
+            const tooManyStrokes = Array.from({ length: 1201 }, () => ({ points: [] }));
             const req = mockReq({
                 body: { strokes_data: tooManyStrokes },
             });
@@ -174,7 +174,7 @@ describe('Doodle Controller', () => {
 
         it('should return 413 when image_base64 exceeds size limit', async () => {
             const req = mockReq({
-                body: { image_base64: 'a'.repeat(2800001) },
+                body: { image_base64: 'a'.repeat(3500001) },
             });
             const res = mockRes();
             const next = mockNext();
@@ -201,7 +201,7 @@ describe('Doodle Controller', () => {
             await createDoodle(req, res, next);
 
             expect(res.status).toHaveBeenCalledWith(201);
-            expect(mockQuery.mock.calls[0][1][7]).toBe('darkNeon');
+            expect(mockQuery.mock.calls[0][1][8]).toBe('darkNeon');
         });
     });
 

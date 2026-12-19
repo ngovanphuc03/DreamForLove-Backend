@@ -355,7 +355,6 @@ async function getQaHistory(req, res, next) {
 // ── POST /api/couple/daily-qa/remind ──────────────────────────
 async function remindPartner(req, res, next) {
     try {
-        const roomId = req.coupleRoom.id;
         const userId = req.dbUser.id;
         const senderName = req.dbUser.display_name || 'Người ấy';
         const partnerId = (userId === req.coupleRoom.user_a_id)

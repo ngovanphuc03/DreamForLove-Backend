@@ -84,7 +84,9 @@ function sanitizeGameMetaForUser(gameMode, gameMeta, targetUserId) {
     if (canSeeSecret) {
         return { ...gameMeta };
     }
-    const { secretWord: _sw, word: _w, ...safeMeta } = gameMeta;
+    const safeMeta = { ...gameMeta };
+    delete safeMeta.secretWord;
+    delete safeMeta.word;
     return safeMeta;
 }
 
@@ -1047,7 +1049,9 @@ function initSocket(io) {
                 } else {
                     await query('UPDATE couple_rooms SET pending_food_proposal = NULL WHERE id = $1', [socket.coupleRoomId]);
                 }
-            } catch (_) {}
+            } catch (dbErr) {
+                logger.warn(`[Socket] food:respond persist skipped: ${dbErr.message}`);
+            }
 
             // Broadcast response to room
             socket.to(`room:${socket.coupleRoomId}`).emit('food:responded', {
@@ -1086,7 +1090,9 @@ function initSocket(io) {
                         },
                     });
                 }
-            } catch (_) {}
+            } catch (pushErr) {
+                logger.warn(`[Socket] food:respond push skipped: ${pushErr.message}`);
+            }
         });
 
         // ── Event: period SOS alert ──────────────────────────────────────────────
@@ -1459,7 +1465,7 @@ function isUserOnline(userId) {
 }
 
 // ── Zombie Connection Cleanup ─────────────────────────────────────────────
-setInterval(() => {
+const zombieCleanupTimer = setInterval(() => {
     if (!ioInstance) return;
     let cleaned = 0;
     const now = Date.now();
@@ -1514,5 +1520,8 @@ setInterval(() => {
         logger.debug(`[Socket] Periodic Cleanup: Removed ${cleaned} zombie connections.`);
     }
 }, 15000); // 15 seconds
+if (typeof zombieCleanupTimer.unref === 'function') {
+    zombieCleanupTimer.unref();
+}
 
 module.exports = { initSocket, isUserOnline, getIO, clearLiveDoodleRoom };

@@ -38,6 +38,9 @@ jest.mock('../src/socket/socket.handler', () => ({
             })),
             emit: jest.fn(),
         })),
+        in: jest.fn(() => ({
+            socketsLeave: jest.fn(),
+        })),
     })),
     initSocket: jest.fn(),
     isUserOnline: jest.fn(),

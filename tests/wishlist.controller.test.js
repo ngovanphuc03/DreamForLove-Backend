@@ -2,7 +2,12 @@
  * Wishlist Controller – Unit Tests
  */
 const { mockQuery, mockTransaction, mockReq, mockRes, mockNext } = require('./setup');
-const { list, create, markBought, remove } = require('../src/controllers/wishlist.controller');
+const { list, create, markBought, remove, previewLink } = require('../src/controllers/wishlist.controller');
+const {
+    isPrivateOrReservedIp,
+    decodeHtmlEntities,
+    parseHtmlMetadata,
+} = require('../src/services/linkPreview.service');
 
 beforeEach(() => {
     jest.clearAllMocks();
@@ -108,7 +113,7 @@ describe('Wishlist Controller', () => {
 
             expect(mockQuery.mock.calls[1][0]).toMatch(/is_bought = \$3/);
             expect(mockQuery.mock.calls[1][1][2]).toBe(true);
-            expect(res.json).toHaveBeenCalledWith({ id: 'w1', is_bought: true });
+            expect(res.json).toHaveBeenCalledWith({ id: 'w1', is_bought: true, reward_coins: 0 });
         });
 
         it('should unmark item when is_bought=false', async () => {
@@ -129,7 +134,7 @@ describe('Wishlist Controller', () => {
             const params = mockQuery.mock.calls[1][1];
             expect(sql).toMatch(/bought_at = CASE WHEN \$3 THEN NOW\(\) ELSE NULL END/);
             expect(params[2]).toBe(false);
-            expect(res.json).toHaveBeenCalledWith({ id: 'w1', is_bought: false, bought_at: null });
+            expect(res.json).toHaveBeenCalledWith({ id: 'w1', is_bought: false, bought_at: null, reward_coins: 0 });
         });
 
         it('should return 404 for non-existent item', async () => {
@@ -190,6 +195,87 @@ describe('Wishlist Controller', () => {
             await remove(req, res, next);
 
             expect(res.status).toHaveBeenCalledWith(404);
+        });
+    });
+
+    // ────────────────────────────────────────────────────────
+    describe('linkPreview.service & POST /wishlist/preview-link', () => {
+        it('should block private, loopback, metadata, and IPv4-mapped reserved IPs', () => {
+            expect(isPrivateOrReservedIp('127.0.0.1')).toBe(true);
+            expect(isPrivateOrReservedIp('10.0.0.5')).toBe(true);
+            expect(isPrivateOrReservedIp('172.16.0.1')).toBe(true);
+            expect(isPrivateOrReservedIp('192.168.1.1')).toBe(true);
+            expect(isPrivateOrReservedIp('169.254.169.254')).toBe(true);
+            expect(isPrivateOrReservedIp('100.64.0.1')).toBe(true);
+            expect(isPrivateOrReservedIp('::1')).toBe(true);
+            expect(isPrivateOrReservedIp('fc00::1')).toBe(true);
+            expect(isPrivateOrReservedIp('fe80::1')).toBe(true);
+            expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true);
+            expect(isPrivateOrReservedIp('::ffff:7f00:1')).toBe(true);
+            expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
+            expect(isPrivateOrReservedIp('1.1.1.1')).toBe(false);
+        });
+
+        it('should decode common and numeric HTML entities', () => {
+            expect(decodeHtmlEntities('Son &amp; Kem &#39;Mềm&#39; &quot;Pro&quot; &#x2728;'))
+                .toBe("Son & Kem 'Mềm' \"Pro\" ✨");
+        });
+
+        it('should extract OpenGraph metadata and resolve relative image URL', () => {
+            const html = `
+              <html><head>
+                <meta property="og:title" content="Nước hoa &amp; Dưỡng thể" />
+                <meta property="og:image" content="/cdn/product-main.jpg" />
+                <meta property="product:price:amount" content="890000" />
+              </head></html>
+            `;
+            const res = parseHtmlMetadata(html, 'https://example-shop.vn/item/123');
+            expect(res.ok).toBe(true);
+            expect(res.blocked).toBe(false);
+            expect(res.title).toBe('Nước hoa & Dưỡng thể');
+            expect(res.image_url).toBe('https://example-shop.vn/cdn/product-main.jpg');
+            expect(res.price).toBe(890000);
+        });
+
+        it('should extract Product JSON-LD fallback when OpenGraph tags are absent', () => {
+            const html = `
+              <html><head>
+                <script type="application/ld+json">
+                  {
+                    "@type": "Product",
+                    "name": "Tai nghe Bluetooth Retro",
+                    "image": ["https://cdn.shop.vn/headphone.webp"],
+                    "offers": { "@type": "Offer", "price": "1290000" }
+                  }
+                </script>
+              </head></html>
+            `;
+            const res = parseHtmlMetadata(html, 'https://shop.vn/p/headphone');
+            expect(res.ok).toBe(true);
+            expect(res.title).toBe('Tai nghe Bluetooth Retro');
+            expect(res.image_url).toBe('https://cdn.shop.vn/headphone.webp');
+            expect(res.price).toBe(1290000);
+        });
+
+        it('should detect bot/captcha challenge pages as blocked without bypassing', () => {
+            const html = '<html><head><title>Just a moment...</title></head><body>cf-browser-verification</body></html>';
+            const res = parseHtmlMetadata(html, 'https://shopee.vn/product/123');
+            expect(res.ok).toBe(false);
+            expect(res.blocked).toBe(true);
+            expect(res.site_name).toBe('Shopee');
+        });
+
+        it('should reject localhost/private URLs with HTTP 400 in previewLink controller', async () => {
+            const req = mockReq({ body: { url: 'http://127.0.0.1:8080/secret' } });
+            const res = mockRes();
+            const next = mockNext();
+
+            await previewLink(req, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(400);
+            expect(res.json).toHaveBeenCalledWith(
+                expect.objectContaining({ error: expect.any(String) })
+            );
         });
     });
 });
