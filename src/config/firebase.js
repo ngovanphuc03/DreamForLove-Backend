@@ -128,7 +128,9 @@ async function sendPushNotification(arg1, arg2) {
                 const { query } = require('./database');
                 await query('UPDATE users SET fcm_token = NULL, updated_at = NOW() WHERE fcm_token = $1', [token]);
                 logger.info('[FCM] Cleared stale unregistered FCM token from database');
-            } catch (_) {}
+            } catch (dbErr) {
+                logger.warn(`[FCM] Failed to clear stale token: ${dbErr.message}`);
+            }
             return false;
         }
     }

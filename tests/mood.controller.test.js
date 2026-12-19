@@ -109,7 +109,7 @@ describe('Mood Controller', () => {
             await create(req, res, next);
 
             expect(res.status).toHaveBeenCalledWith(201);
-            expect(res.json).toHaveBeenCalledWith(entry);
+            expect(res.json).toHaveBeenCalledWith({ ...entry, reward_coins: 0 });
         });
 
         it('should award coins once when both partners completed today mood', async () => {
