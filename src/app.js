@@ -15,6 +15,7 @@ const { initFirebase } = require('./config/firebase');
 const { Server: SocketServer } = require('socket.io');
 const { initSocket } = require('./socket/socket.handler');
 const cleanupJobModule = require('./jobs/cleanup.job');
+const periodReminderJobModule = require('./jobs/periodReminder.job');
 const { errorHandler } = require('./middleware/errorHandler');
 const { auditRequest } = require('./middleware/audit.middleware');
 const { attachRequestId } = require('./middleware/request-id.middleware');
@@ -335,10 +336,12 @@ async function bootstrap() {
     if (dbAvailable) {
         const startCleanupJob = resolveJobFunction(cleanupJobModule, 'startCleanupJob');
         const startCodeCleanupJob = resolveJobFunction(cleanupJobModule, 'startCodeCleanupJob');
+        const startPeriodReminderJob = resolveJobFunction(periodReminderJobModule, 'startPeriodReminderJob');
 
         startCleanupJob?.();
         startCodeCleanupJob?.();
-        logger.info('✅ Cron jobs initialized (cleanup)');
+        startPeriodReminderJob?.();
+        logger.info('✅ Cron jobs initialized (cleanup & period reminders)');
     } else {
         logger.warn('⚠️  Cron jobs skipped (no DB connection).');
     }
