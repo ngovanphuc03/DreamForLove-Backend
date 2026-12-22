@@ -19,93 +19,149 @@ const {
 } = require('../services/periodCycleEngine');
 
 let tablesEnsured = false;
+let ensuringPromise = null;
 async function ensurePeriodTables(pool) {
     if (tablesEnsured) return;
-    try {
-        await pool.query(`
-            CREATE TABLE IF NOT EXISTS couple_period_cycles (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                couple_room_id UUID NOT NULL REFERENCES couple_rooms(id) ON DELETE CASCADE,
-                cycle_number INT NOT NULL DEFAULT 1,
-                start_date DATE NOT NULL,
-                end_date DATE,
-                cycle_length INT,
-                period_duration INT DEFAULT 5,
-                is_predicted BOOLEAN DEFAULT false,
-                notes TEXT,
-                created_by UUID REFERENCES users(id) ON DELETE SET NULL,
-                created_at TIMESTAMPTZ DEFAULT NOW(),
-                updated_at TIMESTAMPTZ DEFAULT NOW(),
-                CONSTRAINT uq_room_cycle_start UNIQUE (couple_room_id, start_date)
-            );
-            CREATE INDEX IF NOT EXISTS idx_couple_period_cycles_room ON couple_period_cycles(couple_room_id, start_date DESC);
+    if (ensuringPromise) return ensuringPromise;
+    ensuringPromise = (async () => {
+        try {
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS couple_period_settings (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    couple_room_id UUID NOT NULL UNIQUE REFERENCES couple_rooms(id) ON DELETE CASCADE,
+                    female_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+                    last_period_date DATE DEFAULT NULL,
+                    cycle_length INT NOT NULL DEFAULT 28,
+                    period_duration INT NOT NULL DEFAULT 5,
+                    notes TEXT DEFAULT '',
+                    created_at TIMESTAMPTZ DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ DEFAULT NOW()
+                );
 
-            ALTER TABLE couple_period_settings
-                ADD COLUMN IF NOT EXISTS share_level VARCHAR(16) NOT NULL DEFAULT 'gentle',
-                ADD COLUMN IF NOT EXISTS hidden_for_room BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS tracking_goal VARCHAR(24) NOT NULL DEFAULT 'health',
-                ADD COLUMN IF NOT EXISTS tz_offset_minutes INT NOT NULL DEFAULT 420,
-                ADD COLUMN IF NOT EXISTS reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS reminder_days_before INT NOT NULL DEFAULT 2,
-                ADD COLUMN IF NOT EXISTS reminder_ovulation BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS reminder_late BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS reminder_partner_before BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS reminder_hour INT NOT NULL DEFAULT 9,
-                ADD COLUMN IF NOT EXISTS pill_reminder_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS pill_reminder_time VARCHAR(5) NOT NULL DEFAULT '21:00',
-                ADD COLUMN IF NOT EXISTS luteal_length_override INT,
-                ADD COLUMN IF NOT EXISTS share_intimacy_with_partner BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS local_reminders_valid_until TIMESTAMPTZ DEFAULT NULL,
-                ADD COLUMN IF NOT EXISTS is_irregular BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS late_snooze_until DATE DEFAULT NULL,
-                ADD COLUMN IF NOT EXISTS last_prompt_dismissed_date DATE DEFAULT NULL;
+                CREATE TABLE IF NOT EXISTS couple_period_daily_logs (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    couple_room_id UUID NOT NULL REFERENCES couple_rooms(id) ON DELETE CASCADE,
+                    log_date DATE NOT NULL,
+                    flow_level INT NOT NULL DEFAULT 0,
+                    pain_level INT NOT NULL DEFAULT 0,
+                    moods JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    symptoms JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    cervical_mucus VARCHAR(50) DEFAULT NULL,
+                    temperature NUMERIC(4,2) DEFAULT NULL,
+                    notes TEXT DEFAULT '',
+                    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+                    created_at TIMESTAMPTZ DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ DEFAULT NOW(),
+                    CONSTRAINT uq_period_daily_log UNIQUE (couple_room_id, log_date)
+                );
 
-            ALTER TABLE couple_period_cycles
-                ADD COLUMN IF NOT EXISTS end_source VARCHAR(8) NOT NULL DEFAULT 'open',
-                ADD COLUMN IF NOT EXISTS start_source VARCHAR(8) NOT NULL DEFAULT 'log',
-                ADD COLUMN IF NOT EXISTS duration_reliable BOOLEAN NOT NULL DEFAULT TRUE;
+                CREATE TABLE IF NOT EXISTS couple_period_cycles (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    couple_room_id UUID NOT NULL REFERENCES couple_rooms(id) ON DELETE CASCADE,
+                    cycle_number INT NOT NULL DEFAULT 1,
+                    start_date DATE NOT NULL,
+                    end_date DATE,
+                    cycle_length INT,
+                    period_duration INT DEFAULT 5,
+                    is_predicted BOOLEAN DEFAULT false,
+                    notes TEXT,
+                    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+                    created_at TIMESTAMPTZ DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ DEFAULT NOW(),
+                    CONSTRAINT uq_room_cycle_start UNIQUE (couple_room_id, start_date)
+                );
+                CREATE INDEX IF NOT EXISTS idx_couple_period_cycles_room ON couple_period_cycles(couple_room_id, start_date DESC);
 
-            ALTER TABLE couple_period_daily_logs
-                ADD COLUMN IF NOT EXISTS lh_test VARCHAR(20),
-                ADD COLUMN IF NOT EXISTS intimacy VARCHAR(20),
-                ADD COLUMN IF NOT EXISTS contraceptive VARCHAR(50),
-                ADD COLUMN IF NOT EXISTS pain_meds BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS spotting BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS flow_intent VARCHAR(16) DEFAULT NULL,
-                ADD COLUMN IF NOT EXISTS flow_source VARCHAR(8) NOT NULL DEFAULT 'user',
-                ADD COLUMN IF NOT EXISTS flow_color VARCHAR(24) DEFAULT NULL,
-                ADD COLUMN IF NOT EXISTS intimacy_details JSONB NOT NULL DEFAULT '{}'::jsonb,
-                ADD COLUMN IF NOT EXISTS pill_status VARCHAR(24) DEFAULT NULL,
-                ADD COLUMN IF NOT EXISTS discharge_details JSONB NOT NULL DEFAULT '{}'::jsonb,
-                ADD COLUMN IF NOT EXISTS hcg_test VARCHAR(24) DEFAULT NULL,
-                ADD COLUMN IF NOT EXISTS digestion JSONB NOT NULL DEFAULT '[]'::jsonb,
-                ADD COLUMN IF NOT EXISTS supplements JSONB NOT NULL DEFAULT '[]'::jsonb,
-                ADD COLUMN IF NOT EXISTS lifestyle JSONB NOT NULL DEFAULT '{}'::jsonb;
+                ALTER TABLE couple_period_settings
+                    ADD COLUMN IF NOT EXISTS female_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+                    ALTER COLUMN last_period_date DROP NOT NULL,
+                    ADD COLUMN IF NOT EXISTS share_level VARCHAR(16) NOT NULL DEFAULT 'gentle',
+                    ADD COLUMN IF NOT EXISTS hidden_for_room BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS tracking_goal VARCHAR(24) NOT NULL DEFAULT 'health',
+                    ADD COLUMN IF NOT EXISTS tz_offset_minutes INT NOT NULL DEFAULT 420,
+                    ADD COLUMN IF NOT EXISTS reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    ADD COLUMN IF NOT EXISTS reminder_days_before INT NOT NULL DEFAULT 2,
+                    ADD COLUMN IF NOT EXISTS reminder_ovulation BOOLEAN NOT NULL DEFAULT TRUE,
+                    ADD COLUMN IF NOT EXISTS reminder_late BOOLEAN NOT NULL DEFAULT TRUE,
+                    ADD COLUMN IF NOT EXISTS reminder_partner_before BOOLEAN NOT NULL DEFAULT TRUE,
+                    ADD COLUMN IF NOT EXISTS reminder_hour INT NOT NULL DEFAULT 9,
+                    ADD COLUMN IF NOT EXISTS pill_reminder_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS pill_reminder_time VARCHAR(5) NOT NULL DEFAULT '21:00',
+                    ADD COLUMN IF NOT EXISTS luteal_length_override INT,
+                    ADD COLUMN IF NOT EXISTS share_intimacy_with_partner BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS local_reminders_valid_until TIMESTAMPTZ DEFAULT NULL,
+                    ADD COLUMN IF NOT EXISTS is_irregular BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS late_snooze_until DATE DEFAULT NULL,
+                    ADD COLUMN IF NOT EXISTS last_prompt_dismissed_date DATE DEFAULT NULL,
+                    ADD COLUMN IF NOT EXISTS hormonal_contraception BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS discreet_notifications BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS partner_discreet_notifications BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS partner_local_reminders_valid_until TIMESTAMPTZ DEFAULT NULL;
 
-            CREATE INDEX IF NOT EXISTS idx_period_daily_logs_hcg
-                ON couple_period_daily_logs (couple_room_id, log_date DESC)
-                WHERE hcg_test IS NOT NULL;
+                ALTER TABLE couple_period_cycles
+                    ADD COLUMN IF NOT EXISTS end_source VARCHAR(8) NOT NULL DEFAULT 'open',
+                    ADD COLUMN IF NOT EXISTS start_source VARCHAR(8) NOT NULL DEFAULT 'log',
+                    ADD COLUMN IF NOT EXISTS duration_reliable BOOLEAN NOT NULL DEFAULT TRUE;
 
-            CREATE INDEX IF NOT EXISTS idx_period_daily_logs_flow
-                ON couple_period_daily_logs (couple_room_id, log_date ASC)
-                WHERE flow_level > 0;
+                ALTER TABLE couple_period_daily_logs
+                    ADD COLUMN IF NOT EXISTS lh_test VARCHAR(20),
+                    ADD COLUMN IF NOT EXISTS intimacy VARCHAR(20),
+                    ADD COLUMN IF NOT EXISTS contraceptive VARCHAR(50),
+                    ADD COLUMN IF NOT EXISTS pain_meds BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS spotting BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS flow_intent VARCHAR(16) DEFAULT NULL,
+                    ADD COLUMN IF NOT EXISTS flow_source VARCHAR(8) NOT NULL DEFAULT 'user',
+                    ADD COLUMN IF NOT EXISTS flow_color VARCHAR(24) DEFAULT NULL,
+                    ADD COLUMN IF NOT EXISTS intimacy_details JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    ADD COLUMN IF NOT EXISTS pill_status VARCHAR(24) DEFAULT NULL,
+                    ADD COLUMN IF NOT EXISTS discharge_details JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    ADD COLUMN IF NOT EXISTS hcg_test VARCHAR(24) DEFAULT NULL,
+                    ADD COLUMN IF NOT EXISTS digestion JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    ADD COLUMN IF NOT EXISTS supplements JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    ADD COLUMN IF NOT EXISTS lifestyle JSONB NOT NULL DEFAULT '{}'::jsonb;
 
-            CREATE TABLE IF NOT EXISTS couple_period_reminder_dispatches (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                couple_room_id UUID NOT NULL REFERENCES couple_rooms(id) ON DELETE CASCADE,
-                recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                reminder_kind VARCHAR(32) NOT NULL,
-                target_date DATE NOT NULL,
-                sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                CONSTRAINT uq_period_reminder_dispatch UNIQUE (couple_room_id, recipient_user_id, reminder_kind, target_date)
-            );
-            CREATE INDEX IF NOT EXISTS idx_period_reminder_dispatch_room_date
-                ON couple_period_reminder_dispatches (couple_room_id, target_date DESC);
-        `);
-        tablesEnsured = true;
-    } catch (err) {
-        logger.warn('[Period] ensurePeriodTables warning:', err.message);
-    }
+                CREATE INDEX IF NOT EXISTS idx_period_daily_logs_hcg
+                    ON couple_period_daily_logs (couple_room_id, log_date DESC)
+                    WHERE hcg_test IS NOT NULL;
+
+                CREATE INDEX IF NOT EXISTS idx_period_daily_logs_flow
+                    ON couple_period_daily_logs (couple_room_id, log_date ASC)
+                    WHERE flow_level > 0;
+
+                CREATE TABLE IF NOT EXISTS couple_period_reminder_dispatches (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    couple_room_id UUID NOT NULL REFERENCES couple_rooms(id) ON DELETE CASCADE,
+                    recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    reminder_kind VARCHAR(32) NOT NULL,
+                    target_date DATE NOT NULL,
+                    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    CONSTRAINT uq_period_reminder_dispatch UNIQUE (couple_room_id, recipient_user_id, reminder_kind, target_date)
+                );
+                CREATE INDEX IF NOT EXISTS idx_period_reminder_dispatch_room_date
+                    ON couple_period_reminder_dispatches (couple_room_id, target_date DESC);
+
+                CREATE TABLE IF NOT EXISTS couple_period_care_events (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    couple_room_id UUID NOT NULL REFERENCES couple_rooms(id) ON DELETE CASCADE,
+                    sender_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    event_type VARCHAR(16) NOT NULL CHECK (event_type IN ('sos', 'care', 'thanks')),
+                    action_type VARCHAR(32) DEFAULT NULL,
+                    symptom VARCHAR(64) DEFAULT NULL,
+                    message TEXT NOT NULL,
+                    parent_event_id UUID REFERENCES couple_period_care_events(id) ON DELETE SET NULL,
+                    acknowledged_at TIMESTAMPTZ DEFAULT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_period_care_events_room_recent
+                    ON couple_period_care_events (couple_room_id, created_at DESC);
+            `);
+            tablesEnsured = true;
+        } catch (err) {
+            ensuringPromise = null;
+            logger.warn('[Period] ensurePeriodTables warning:', err.message);
+        }
+    })();
+    return ensuringPromise;
 }
 
 /**
@@ -115,6 +171,24 @@ function getLocalTodayYMD(tzOffsetMinutes = 420, now = new Date()) {
     const safeOffset = clampInt(tzOffsetMinutes, -720, 840, 420);
     const shifted = new Date(now.getTime() + safeOffset * 60000);
     return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+}
+
+function hasExplicitTzParam(req) {
+    const raw =
+        req?.body?.tzOffsetMinutes ??
+        req?.body?.tz_offset_minutes ??
+        req?.headers?.['x-timezone-offset'] ??
+        req?.query?.tzOffsetMinutes;
+    return raw !== undefined && raw !== null && String(raw).trim() !== '';
+}
+
+function hasExplicitClockParam(req) {
+    if (hasExplicitTzParam(req)) return true;
+    const rawDate =
+        req?.headers?.['x-client-date'] ??
+        req?.body?.clientDate ??
+        req?.query?.clientDate;
+    return Boolean(normalizeYMD(rawDate));
 }
 
 function parseTzOffsetMinutes(req, fallback = 420) {
@@ -293,7 +367,94 @@ function extractRemindersFromRow(row) {
         hour: clampInt(row?.reminder_hour, 7, 22, 9),
         pillEnabled: row?.pill_reminder_enabled === true,
         pillTime: validTime,
+        discreetMode: row?.discreet_notifications === true,
+        partnerDiscreetMode: row?.partner_discreet_notifications === true,
     };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Loads the last 24h SOS -> Care -> Thanks loop for a couple room.
+ * Safe against partial mock pools in unit tests.
+ */
+async function loadRecentCareLoop(pool, coupleRoomId, femaleUserId = null) {
+    try {
+        const res = await pool.query(
+            `SELECT e.id, e.sender_user_id, e.event_type, e.action_type, e.symptom, e.message,
+                    e.parent_event_id, e.acknowledged_at, e.created_at,
+                    u.display_name AS sender_name
+             FROM couple_period_care_events e
+             LEFT JOIN users u ON u.id = e.sender_user_id
+             WHERE e.couple_room_id = $1
+               AND e.created_at >= NOW() - INTERVAL '24 hours'
+             ORDER BY e.created_at DESC
+             LIMIT 40`,
+            [coupleRoomId]
+        );
+        const rows = Array.isArray(res?.rows) ? res.rows : [];
+        if (rows.length === 0) {
+            return { activeSos: null, latestCareEvent: null, careTimeline: [] };
+        }
+
+        const femaleIdStr = femaleUserId ? String(femaleUserId) : null;
+        const toIso = (v) => (v instanceof Date ? v.toISOString() : (v ? String(v) : null));
+        const normalized = rows
+            .filter(r => r && r.event_type && r.message)
+            .map(r => ({
+                id: String(r.id || ''),
+                eventType: String(r.event_type),
+                senderId: r.sender_user_id ? String(r.sender_user_id) : null,
+                senderName: r.sender_name || 'Người thương',
+                actionType: r.action_type || null,
+                symptom: r.symptom || null,
+                message: String(r.message),
+                parentEventId: r.parent_event_id ? String(r.parent_event_id) : null,
+                acknowledgedAt: toIso(r.acknowledged_at),
+                createdAt: toIso(r.created_at),
+            }));
+
+        const isFromFemale = (e) => !femaleIdStr || !e.senderId || e.senderId === femaleIdStr;
+        const isFromPartner = (e) => !femaleIdStr || !e.senderId || e.senderId !== femaleIdStr;
+
+        const latestCare = normalized.find(e => e.eventType === 'care' && isFromPartner(e)) || null;
+        const latestSos = normalized.find(e => e.eventType === 'sos' && isFromFemale(e)) || null;
+
+        let activeSos = null;
+        if (latestSos && !latestSos.acknowledgedAt) {
+            const sosMs = latestSos.createdAt ? new Date(latestSos.createdAt).getTime() : 0;
+            const careMs = latestCare?.createdAt ? new Date(latestCare.createdAt).getTime() : -1;
+            if (!latestCare || sosMs > careMs) {
+                activeSos = latestSos;
+            }
+        }
+
+        let latestCareEvent = null;
+        if (latestCare) {
+            const careMs = latestCare.createdAt ? new Date(latestCare.createdAt).getTime() : 0;
+            const thanksMatch = normalized.find((e) => {
+                if (e.eventType !== 'thanks' || !isFromFemale(e)) return false;
+                if (e.parentEventId && latestCare.id) {
+                    return e.parentEventId === latestCare.id;
+                }
+                const tMs = e.createdAt ? new Date(e.createdAt).getTime() : 0;
+                return tMs >= careMs;
+            }) || null;
+            latestCareEvent = {
+                ...latestCare,
+                thankedByGirl: Boolean(thanksMatch),
+                thankedAt: thanksMatch?.createdAt || null,
+            };
+        }
+
+        return {
+            activeSos,
+            latestCareEvent,
+            careTimeline: normalized.slice(0, 6),
+        };
+    } catch (_) {
+        return { activeSos: null, latestCareEvent: null, careTimeline: [] };
+    }
 }
 
 /**
@@ -302,7 +463,7 @@ function extractRemindersFromRow(row) {
 async function resolveFemaleOwnerContext(pool, coupleRoomId, userId) {
     const res = await pool.query(
         `SELECT female_user_id, last_period_date::text as last_period_date, share_level, hidden_for_room,
-                share_intimacy_with_partner
+                share_intimacy_with_partner, tz_offset_minutes
          FROM couple_period_settings
          WHERE couple_room_id = $1`,
         [coupleRoomId]
@@ -315,6 +476,7 @@ async function resolveFemaleOwnerContext(pool, coupleRoomId, userId) {
              FROM users u
              JOIN couple_rooms cr ON (u.id = cr.user_a_id OR u.id = cr.user_b_id)
              WHERE cr.id = $1 AND u.gender = 'female'
+             ORDER BY (cr.user_a_id = u.id) DESC, u.created_at ASC
              LIMIT 1`,
             [coupleRoomId]
         );
@@ -343,10 +505,12 @@ async function resolveFemaleOwnerContext(pool, coupleRoomId, userId) {
     return {
         isOwner,
         femaleUserId,
+        userGender,
         hasConfiguredDate: Boolean(row?.last_period_date),
         shareLevel: row?.share_level || 'gentle',
         hiddenForRoom: Boolean(row?.hidden_for_room),
         shareIntimacyWithPartner: Boolean(row?.share_intimacy_with_partner),
+        tzOffsetMinutes: clampInt(row?.tz_offset_minutes, -720, 840, 420),
     };
 }
 
@@ -460,7 +624,7 @@ async function computeCycleStats(pool, coupleRoomId, baseCycleLength = 28, baseP
     }
 
     let regularity = 'regular';
-    let regularityLabel = 'Chu kỳ rất đều đặn ✅';
+    let regularityLabel = 'Chu kỳ rất đều đặn';
     let stdDev = 0;
     if (candidateLengths.length >= 2) {
         const mean = candidateLengths.reduce((a, b) => a + b, 0) / candidateLengths.length;
@@ -469,13 +633,13 @@ async function computeCycleStats(pool, coupleRoomId, baseCycleLength = 28, baseP
 
         if (stdDev <= 2.0) {
             regularity = 'regular';
-            regularityLabel = `Chu kỳ cực đều (±${stdDev.toFixed(1)} ngày) ✅`;
+            regularityLabel = `Chu kỳ cực đều (±${stdDev.toFixed(1)} ngày)`;
         } else if (stdDev <= 4.5) {
             regularity = 'slightly_irregular';
-            regularityLabel = `Chu kỳ tương đối đều (±${stdDev.toFixed(1)} ngày) ⚖️`;
+            regularityLabel = `Chu kỳ tương đối đều (±${stdDev.toFixed(1)} ngày)`;
         } else {
             regularity = 'irregular';
-            regularityLabel = `Chu kỳ có biến động (±${stdDev.toFixed(1)} ngày) ⚠️`;
+            regularityLabel = `Chu kỳ có biến động (±${stdDev.toFixed(1)} ngày)`;
         }
     }
 
@@ -537,7 +701,7 @@ function evaluateFIGOHealth(avgCycleLength, avgPeriodDuration, regularity, cycle
             severity: 'warning',
             label: 'Chu kỳ dài (> 38 ngày)',
             description: 'Chu kỳ thưa trên 38 ngày thường liên quan đến căng thẳng kéo dài, nội tiết tố hoặc buồng trứng đa nang.',
-            advice: 'Khuyên bạn nữ nghỉ ngơi điều độ, ghi thêm thân nhiệt BBT / que LH và khám phụ khoa định kỳ.',
+            advice: 'Bạn nên nghỉ ngơi điều độ, ghi thêm thân nhiệt BBT / que LH và khám phụ khoa định kỳ.',
         });
         status = 'needs_attention';
         title = 'Chu kỳ kéo dài hơn mức chuẩn (> 38 ngày)';
@@ -688,17 +852,23 @@ function groupPeriodDatesIntoCycles(rawDates = []) {
 /**
  * Aggregate symptom & mood patterns by cycle phase from up to 90 days of logs.
  */
-function computeSymptomPatterns(logs = [], cycles = [], avgCycleLength = 28, avgPeriodDuration = 5, lutealLength = 14) {
+function computeSymptomPatterns(logs = [], cycles = [], avgCycleLength = 28, avgPeriodDuration = 5, lutealLength = 14, hormonalContraception = false) {
     const sortedCycles = [...cycles]
         .filter(c => normalizeYMD(c.start_date))
         .sort((a, b) => diffDaysYMD(normalizeYMD(b.start_date), normalizeYMD(a.start_date)));
 
-    const phaseOrder = [
-        { key: 'menstrual', name: 'Pha Hành Kinh' },
-        { key: 'follicular', name: 'Pha Nang Trứng' },
-        { key: 'ovulation', name: 'Cửa Sổ Rụng Trứng' },
-        { key: 'luteal', name: 'Pha Hoàng Thể' },
-    ];
+    const phaseOrder = hormonalContraception
+        ? [
+            { key: 'menstrual', name: 'Kỳ Nghỉ Thuốc' },
+            { key: 'follicular', name: 'Chu Kỳ Dùng Thuốc' },
+            { key: 'luteal', name: 'Sắp Tới Kỳ Nghỉ Thuốc' },
+        ]
+        : [
+            { key: 'menstrual', name: 'Pha Hành Kinh' },
+            { key: 'follicular', name: 'Pha Nang Trứng' },
+            { key: 'ovulation', name: 'Cửa Sổ Rụng Trứng' },
+            { key: 'luteal', name: 'Pha Hoàng Thể' },
+        ];
 
     const buckets = new Map();
     for (const p of phaseOrder) {
@@ -722,7 +892,7 @@ function computeSymptomPatterns(logs = [], cycles = [], avgCycleLength = 28, avg
         const flow = parseInt(log.flow_level ?? 0, 10) || 0;
         if (flow > 0) {
             phaseKey = 'menstrual';
-        } else if (log.lh_test === 'positive' || log.lh_test === 'peak') {
+        } else if (!hormonalContraception && (log.lh_test === 'positive' || log.lh_test === 'peak')) {
             phaseKey = 'ovulation';
         } else if (sortedCycles.length > 0) {
             let matchedCycle = null;
@@ -740,6 +910,7 @@ function computeSymptomPatterns(logs = [], cycles = [], avgCycleLength = 28, avg
             const day = diffDaysYMD(startYmd, logYmd) + 1;
 
             if (day >= 1 && day <= dur) phaseKey = 'menstrual';
+            else if (hormonalContraception) phaseKey = day >= len - 3 ? 'luteal' : 'follicular';
             else if (day >= ovulDay - 5 && day <= ovulDay) phaseKey = 'ovulation';
             else if (day < ovulDay - 5 && day > 0) phaseKey = 'follicular';
             else phaseKey = 'luteal';
@@ -892,7 +1063,7 @@ function buildClinicalAlerts(recentLogs = [], _statusData = {}, _lastPeriodYmd =
             id: `pill_${pillIssueLog.log_date ?? pillIssueLog.logDate}`,
             kind: 'missed_pill',
             severity: isMissed ? 'warning' : 'info',
-            title: isMissed ? 'Hướng dẫn xử lý khi quên 1 viên thuốc 💊' : 'Ghi nhận uống thuốc trễ giờ',
+            title: isMissed ? 'Hướng dẫn xử lý khi quên 1 viên thuốc' : 'Ghi nhận uống thuốc trễ giờ',
             message: isMissed
                 ? 'Theo khuyến cáo ACOG: hãy uống ngay viên đã quên càng sớm càng tốt và tiếp tục viên hôm nay đúng giờ. Nếu quên >= 2 viên liên tiếp, dùng thêm bao cao su trong 7 ngày tới.'
                 : 'Nếu trễ dưới 12 giờ (thuốc kết hợp) hiệu quả thường vẫn giữ nguyên; với viên chỉ chứa progestin, hãy kiểm tra mốc 3 giờ và ưu tiên bảo vệ phụ nếu vượt quá.',
@@ -917,7 +1088,7 @@ function buildClinicalAlerts(recentLogs = [], _statusData = {}, _lastPeriodYmd =
             id: 'antibiotic_pill_interaction',
             kind: 'antibiotic_pill_interaction',
             severity: 'warning',
-            title: 'Lưu ý tương tác Kháng sinh & Thuốc tránh thai 🛡️',
+            title: 'Lưu ý tương tác Kháng sinh & Thuốc tránh thai',
             message: 'Một số kháng sinh (đặc biệt nhóm rifampin) hoặc tình trạng tiêu chảy/nôn khi dùng thuốc có thể làm giảm hấp thu thuốc tránh thai. Hãy hỏi bác sĩ hoặc dùng thêm bao cao su trong đợt thuốc này.',
             actionHint: 'Dùng thêm bảo vệ',
         });
@@ -958,7 +1129,7 @@ function buildClinicalAlerts(recentLogs = [], _statusData = {}, _lastPeriodYmd =
             id: 'recurrent_dyspareunia',
             kind: 'recurrent_dyspareunia',
             severity: 'warning',
-            title: 'Ghi nhận đau khi quan hệ lặp lại 🩺',
+            title: 'Ghi nhận đau khi quan hệ lặp lại',
             message: `Bạn đã ghi nhận cảm giác đau khi quan hệ ${dyspareuniaCount} lần trong 90 ngày qua. Đau lặp lại có thể liên quan đến khô hạn, viêm nhẹ hoặc lạc nội mạc tử cung — hãy chia sẻ khi khám phụ khoa nhé.`,
             actionHint: 'Xuất hồ sơ khám',
         });
@@ -975,11 +1146,35 @@ function buildClinicalAlerts(recentLogs = [], _statusData = {}, _lastPeriodYmd =
             id: `hcg_${positiveHcg.log_date ?? positiveHcg.logDate}`,
             kind: 'hcg_positive',
             severity: hcg === 'positive' ? 'info' : 'warning',
-            title: hcg === 'positive' ? 'Ghi nhận que thử thai Dương tính 🌸' : 'Ghi nhận que thử thai Vạch mờ',
+            title: hcg === 'positive' ? 'Ghi nhận que thử thai Dương tính' : 'Ghi nhận que thử thai Vạch mờ',
             message: hcg === 'positive'
                 ? 'Chúc bạn bình tĩnh và đặt lịch khám sản phụ khoa để siêu âm xác nhận vị trí túi thai và bổ sung Axit Folic kịp thời nhé.'
                 : 'Vạch mờ có thể do nồng độ hCG còn thấp hoặc đọc sai thời điểm. Nên thử lại sau 48 giờ bằng nước tiểu đầu tiên buổi sáng để chắc chắn hơn.',
             actionHint: 'Xem hướng dẫn thai kỳ',
+        });
+    }
+
+    const severeBleedOrPainLog = logs.find(l => {
+        const diff = diffDaysYMD(normalizeYMD(l.log_date ?? l.logDate), todayYmd);
+        if (diff < 0 || diff > 7) return false;
+        const fl = parseInt(l.flow_level ?? l.flowLevel ?? 0, 10) || 0;
+        const pl = parseInt(l.pain_level ?? l.painLevel ?? 0, 10) || 0;
+        const fc = l.flow_color ?? l.flowColor;
+        return (fl >= 4 && fc === 'clots') || pl >= 4;
+    });
+    if (severeBleedOrPainLog) {
+        const fl = parseInt(severeBleedOrPainLog.flow_level ?? severeBleedOrPainLog.flowLevel ?? 0, 10) || 0;
+        const fc = severeBleedOrPainLog.flow_color ?? severeBleedOrPainLog.flowColor;
+        const isHeavyClots = fl >= 4 && fc === 'clots';
+        alerts.push({
+            id: `redflag_${severeBleedOrPainLog.log_date ?? severeBleedOrPainLog.logDate}`,
+            kind: 'severe_bleeding_pain',
+            severity: 'warning',
+            title: isHeavyClots ? 'Lưu ý ra máu nhiều kèm cục máu' : 'Theo dõi cơn đau bụng kinh mức cao',
+            message: isHeavyClots
+                ? 'Theo khuyến cáo ACOG: nếu phải thay băng mỗi giờ trong >= 2 giờ liên tiếp, kèm choáng váng hoặc cục máu lớn, bạn nên đi khám sản phụ khoa sớm.'
+                : 'Đau mức 4/4 ảnh hưởng sinh hoạt không phải điều bạn buộc phải chịu đựng. Hãy nghỉ ngơi, chườm ấm và thăm khám phụ khoa nếu đau dữ dội kéo dài.',
+            actionHint: 'Xem lưu ý y khoa',
         });
     }
 
@@ -1012,7 +1207,7 @@ function buildBbtSeries(logs = [], lastPeriodYmd = null) {
 /**
  * Build up to 6 recent cycles broken down into Flo-style phase segments + intimacy density.
  */
-function buildCycleComparison(cycles = [], logs = [], avgLen = 28, avgDur = 5) {
+function buildCycleComparison(cycles = [], logs = [], avgLen = 28, avgDur = 5, hormonalContraception = false, lutealLength = 14) {
     const validCycles = [...cycles]
         .filter(c => normalizeYMD(c.start_date ?? c.startDate))
         .sort((a, b) => diffDaysYMD(normalizeYMD(b.start_date ?? b.startDate), normalizeYMD(a.start_date ?? a.startDate)));
@@ -1022,6 +1217,7 @@ function buildCycleComparison(cycles = [], logs = [], avgLen = 28, avgDur = 5) {
         .filter(l => Boolean(resolveIntimacyActivity(l)))
         .map(l => normalizeYMD(l.log_date ?? l.logDate))
         .filter(Boolean);
+    const safeLuteal = clampInt(lutealLength, 10, 17, 14);
 
     return recent.map((c, idx) => {
         const startDate = normalizeYMD(c.start_date ?? c.startDate);
@@ -1036,9 +1232,9 @@ function buildCycleComparison(cycles = [], logs = [], avgLen = 28, avgDur = 5) {
             10,
             avgDur || 5
         );
-        const ovulationDay = Math.max(periodDuration + 2, cycleLength - 14);
-        const fertileStart = Math.max(periodDuration + 1, ovulationDay - 5);
-        const fertileEnd = Math.min(cycleLength - 1, ovulationDay + 1);
+        const ovulationDay = hormonalContraception ? 0 : Math.max(periodDuration + 2, cycleLength - safeLuteal);
+        const fertileStart = hormonalContraception ? 0 : Math.max(periodDuration + 1, ovulationDay - 5);
+        const fertileEnd = hormonalContraception ? 0 : Math.min(cycleLength - 1, ovulationDay + 1);
 
         const windowEnd = nextStart ? addDaysYMD(nextStart, -1) : addDaysYMD(startDate, cycleLength - 1);
         const intimacyCount = intimateDates.filter(d => diffDaysYMD(startDate, d) >= 0 && diffDaysYMD(d, windowEnd) >= 0).length;
@@ -1060,12 +1256,50 @@ function buildCycleComparison(cycles = [], logs = [], avgLen = 28, avgDur = 5) {
 /**
  * Enforce female privacy preferences on period status payload before returning or broadcasting.
  */
+function scrubCycleStatsForViewer(stats, { stripAssessment = false } = {}) {
+    if (!stats || typeof stats !== 'object') return null;
+    return {
+        hasHistory: Boolean(stats.hasHistory),
+        avgCycleLength: stats.avgCycleLength ?? 28,
+        avgPeriodDuration: stats.avgPeriodDuration ?? 5,
+        regularity: stripAssessment ? 'regular' : (stats.regularity || 'regular'),
+        regularityLabel: stripAssessment ? 'Đang theo dõi chu kỳ' : (stats.regularityLabel || ''),
+        shortestCycle: stats.shortestCycle ?? 28,
+        longestCycle: stats.longestCycle ?? 28,
+        stdDev: stripAssessment ? 0 : (stats.stdDev ?? 0),
+        totalCyclesRecorded: stats.totalCyclesRecorded ?? 0,
+        cycles: Array.isArray(stats.cycles)
+            ? stats.cycles.map((c) => ({
+                id: c.id,
+                cycle_number: c.cycle_number ?? c.cycleNumber ?? 1,
+                start_date: c.start_date ?? c.startDate,
+                end_date: c.end_date ?? c.endDate ?? null,
+                cycle_length: c.cycle_length ?? c.cycleLength ?? null,
+                period_duration: c.period_duration ?? c.periodDuration ?? null,
+                notes: '',
+            }))
+            : [],
+        medicalAssessment: stripAssessment ? null : (stats.medicalAssessment || null),
+    };
+}
+
 function filterPeriodResponseForViewer(payload, { isOwner, shareLevel = 'gentle', hiddenForRoom = false } = {}) {
     if (isOwner) {
         return { ...payload, isHiddenPrivate: false };
     }
 
     if (shareLevel === 'private' || hiddenForRoom === true) {
+        const sanitizedSos = payload.activeSos
+            ? {
+                id: payload.activeSos.id || '',
+                eventType: 'sos',
+                senderId: payload.activeSos.senderId || null,
+                senderName: payload.activeSos.senderName || 'Người thương',
+                symptom: null,
+                message: payload.activeSos.message || '',
+                createdAt: payload.activeSos.createdAt || null,
+            }
+            : null;
         return {
             configured: Boolean(payload.configured),
             isHiddenPrivate: true,
@@ -1076,69 +1310,181 @@ function filterPeriodResponseForViewer(payload, { isOwner, shareLevel = 'gentle'
             phase: 'hidden',
             phaseName: 'Chế độ Riêng tư',
             status: 'private',
-            advice: 'Người ấy đang bật chế độ Riêng tư cho mục Chu kỳ. Bạn vẫn có thể gửi lời hỏi thăm dịu dàng bất cứ lúc nào nhé 💕',
-            adviceForPartner: 'Người ấy đang bật chế độ Riêng tư cho mục Chu kỳ. Bạn vẫn có thể gửi lời hỏi thăm dịu dàng bất cứ lúc nào nhé 💕',
+            pregnancyPending: false,
+            advice: 'Người ấy đang bật chế độ Riêng tư cho mục Chu kỳ. Bạn vẫn có thể gửi lời hỏi thăm dịu dàng bất cứ lúc nào nhé.',
+            adviceForPartner: 'Người ấy đang bật chế độ Riêng tư cho mục Chu kỳ. Bạn vẫn có thể gửi lời hỏi thăm dịu dàng bất cứ lúc nào nhé.',
+            activeSos: sanitizedSos,
+            latestCareEvent: payload.latestCareEvent || null,
+            careTimeline: [],
+            reminders: {
+                enabled: false,
+                partnerBefore: false,
+                discreetMode: false,
+                partnerDiscreetMode: Boolean(payload.reminders?.partnerDiscreetMode),
+            },
         };
     }
 
     if (shareLevel === 'gentle') {
-        const clone = { ...payload, isHiddenPrivate: false };
-        clone.shareIntimacyWithPartner = false;
-        clone.emergencyAlert = null;
-        clone.emergencyPillNotice = null;
-        clone.pregnancyRiskAlert = null;
-        clone.clinicalAlerts = [];
-        clone.intimacyAnalytics = null;
-        clone.bbtSeries = [];
-        clone.biomarkerNote = null;
-        clone.bbtShiftDetected = false;
-        clone.ovulationConfirmedByBiomarker = false;
-        clone.symptomPatterns = [];
-        clone.pendingFlowConfirmations = [];
-        clone.notes = '';
-        // Amendment #3: uniformly hide flexibility/snooze metadata in gentle mode
-        clone.isIrregular = false;
-        clone.lateSnoozeUntil = null;
-        clone.snoozedUntil = null;
-        clone.lastPromptDismissedDate = null;
-        if (clone.predictionMeta && typeof clone.predictionMeta === 'object') {
-            clone.predictionMeta = { ...clone.predictionMeta, isIrregular: false };
-        }
-        if (Array.isArray(clone.dayTimeline)) {
-            clone.dayTimeline = clone.dayTimeline.map((entry) => ({
-                ...entry,
-                hasIntimacy: false,
-                isRiskyIntimacy: false,
-                isMidcycleFlow: false,
-            }));
-        }
-        if (Array.isArray(clone.cycleComparison)) {
-            clone.cycleComparison = clone.cycleComparison.map((item) => {
-                const copy = { ...item };
-                delete copy.intimacyCount;
-                return copy;
-            });
-        }
-        if (clone.reminders) {
-            clone.reminders = {
-                enabled: Boolean(clone.reminders.enabled),
-                partnerBefore: Boolean(clone.reminders.partnerBefore),
-                hour: clone.reminders.hour ?? 9,
-                daysBefore: clone.reminders.daysBefore ?? 2,
+        // Explicit allowlist + neutralization of hormonal contraception, biomarkers, snooze & clinical details
+        const rawPhase = payload.phase || 'follicular';
+        const hideOvulationPhase = Boolean(payload.hormonalContraception || payload.pregnancyPending);
+        const safePhase = (rawPhase === 'pregnancy_pending' || (hideOvulationPhase && rawPhase === 'ovulation'))
+            ? 'follicular'
+            : (['menstrual', 'follicular', 'ovulation', 'luteal', 'late'].includes(rawPhase) ? rawPhase : 'follicular');
+        const rawStatus = payload.status || 'normal';
+        const safeStatus = (rawStatus === 'snoozed_waiting' || rawStatus === 'in_expected_window')
+            ? 'pms'
+            : (rawStatus === 'pregnancy_pending' || (hideOvulationPhase && rawStatus === 'ovulation') ? 'normal' : rawStatus);
+        const safePhaseName = safePhase === 'menstrual'
+            ? 'Giai đoạn nhạy cảm'
+            : (safePhase === 'ovulation'
+                ? 'Giai đoạn rạng rỡ'
+                : (safePhase === 'late'
+                    ? 'Đang chờ kỳ mới'
+                    : (safeStatus === 'pms' ? 'Sắp tới kỳ' : 'Nhịp nhẹ nhàng')));
+        const safePartnerAdvice = payload.pregnancyPending
+            ? 'Năng lượng của người ấy cần sự êm dịu và quan tâm nhẹ nhàng mỗi ngày.'
+            : (payload.adviceForPartner || 'Quan tâm nhẹ nhàng và lắng nghe người thương hôm nay nhé.');
+
+        const neutralTimeline = Array.isArray(payload.dayTimeline)
+            ? payload.dayTimeline.map((entry) => {
+                const ep = entry.phase === 'menstrual'
+                    ? 'menstrual'
+                    : (entry.phase === 'late' ? 'late' : (entry.phase === 'luteal' ? 'luteal' : 'follicular'));
+                return {
+                    date: entry.date,
+                    cycleDay: entry.cycleDay,
+                    phase: ep,
+                    phaseName: ep === 'menstrual' ? 'Ngày hành kinh' : (ep === 'luteal' ? 'Pha hoàng thể' : 'Pha ổn định'),
+                    statusText: ep === 'menstrual' ? 'Giai đoạn nhạy cảm' : 'Nhịp chu kỳ',
+                    fertilityLabel: 'Chế độ Nhẹ nhàng',
+                    fertilityChancePercent: 0,
+                    isPredicted: Boolean(entry.isPredicted),
+                    isInPredictionWindow: Boolean(entry.isInPredictionWindow),
+                    hasFlow: Boolean(entry.hasFlow && !entry.isMidcycleFlow),
+                    isMidcycleFlow: false,
+                    isCycleStart: Boolean(entry.isCycleStart),
+                    isCycleEnd: Boolean(entry.isCycleEnd),
+                    hasIntimacy: false,
+                    isRiskyIntimacy: false,
+                };
+            })
+            : [];
+
+        const neutralForecast = buildPartnerCareForecast({
+            statusData: {
+                phase: safePhase,
+                status: safeStatus,
+                daysUntilNext: payload.daysUntilNext ?? 99,
+            },
+            symptomPatterns: [],
+            shareLevel: 'gentle',
+        });
+
+        return {
+            configured: Boolean(payload.configured),
+            isHiddenPrivate: false,
+            asOfDate: payload.asOfDate || null,
+            lastPeriodDate: payload.lastPeriodDate || null,
+            nextPeriodDate: payload.pregnancyPending ? null : (payload.nextPeriodDate || null),
+            ovulationDate: null,
+            cycleLength: payload.cycleLength ?? 28,
+            periodDuration: payload.periodDuration ?? 5,
+            settingsCycleLength: payload.settingsCycleLength ?? 28,
+            settingsPeriodDuration: payload.settingsPeriodDuration ?? 5,
+            currentCycleDay: payload.currentCycleDay ?? 1,
+            daysUntilNext: payload.daysUntilNext ?? 0,
+            daysLate: safeStatus === 'late' ? (payload.daysLate ?? 0) : 0,
+            ovulationDay: 0,
+            fertileWindowStart: 0,
+            fertileWindowEnd: 0,
+            phase: safePhase,
+            phaseName: safePhaseName,
+            phaseEmoji: '',
+            status: safeStatus,
+            title: safePhaseName,
+            advice: safePartnerAdvice,
+            adviceForPartner: safePartnerAdvice,
+            adviceForSelf: null,
+            energyScore: payload.energyScore ?? 70,
+            fertility: 'low',
+            fertilityLabel: 'Chế độ Nhẹ nhàng',
+            fertilityChancePercent: 0,
+            estrogenLevel: 'Ổn định',
+            progesteroneLevel: 'Ổn định',
+            isPeriodToday: safePhase === 'menstrual' && Boolean(payload.isPeriodToday),
+            isCurrentUserFemale: false,
+            femaleUserId: payload.femaleUserId || null,
+            shareLevel: 'gentle',
+            shareIntimacyWithPartner: false,
+            hiddenForRoom: false,
+            trackingGoal: 'health',
+            hormonalContraception: false,
+            pregnancyPending: false,
+            isIrregular: false,
+            lateSnoozeUntil: null,
+            snoozedUntil: null,
+            lastPromptDismissedDate: null,
+            emergencyAlert: null,
+            emergencyPillNotice: null,
+            pregnancyRiskAlert: null,
+            clinicalAlerts: [],
+            intimacyAnalytics: null,
+            bbtSeries: [],
+            biomarkerNote: null,
+            bbtShiftDetected: false,
+            ovulationConfirmedByBiomarker: false,
+            symptomPatterns: [],
+            pendingFlowConfirmations: [],
+            notes: '',
+            cycleStats: scrubCycleStatsForViewer(payload.cycleStats, { stripAssessment: true }),
+            predictionMeta: payload.predictionMeta
+                ? {
+                    windowStart: payload.pregnancyPending ? null : (payload.predictionMeta.windowStart || null),
+                    windowEnd: payload.pregnancyPending ? null : (payload.predictionMeta.windowEnd || null),
+                    windowRadiusDays: payload.predictionMeta.windowRadiusDays ?? 2,
+                    confidenceScore: payload.predictionMeta.confidenceScore ?? 70,
+                    confidenceLabel: payload.predictionMeta.confidenceLabel || '',
+                    isIrregular: false,
+                    hormonalContraception: false,
+                    reasons: [],
+                }
+                : null,
+            dayTimeline: neutralTimeline,
+            cycleComparison: [],
+            partnerCareForecast: neutralForecast,
+            activeSos: payload.activeSos || null,
+            latestCareEvent: payload.latestCareEvent || null,
+            careTimeline: Array.isArray(payload.careTimeline) ? payload.careTimeline : [],
+            reminders: {
+                enabled: Boolean(payload.reminders?.enabled),
+                partnerBefore: Boolean(payload.reminders?.partnerBefore),
+                hour: payload.reminders?.hour ?? 9,
+                daysBefore: payload.reminders?.daysBefore ?? 2,
                 ovulation: false,
                 late: false,
                 pillEnabled: false,
                 pillTime: '21:00',
-            };
-        }
-        return clone;
+                discreetMode: false,
+                partnerDiscreetMode: Boolean(payload.reminders?.partnerDiscreetMode),
+            },
+            partnerLocalRemindersValidUntil: payload.partnerLocalRemindersValidUntil || null,
+        };
     }
 
     const detailedClone = { ...payload, isHiddenPrivate: false };
+    detailedClone.adviceForSelf = null;
+    detailedClone.advice = payload.adviceForPartner || payload.advice;
+    detailedClone.emergencyAlert = null;
+    detailedClone.emergencyPillNotice = null;
+    detailedClone.pregnancyRiskAlert = null;
     detailedClone.clinicalAlerts = [];
     detailedClone.intimacyAnalytics = null;
     detailedClone.bbtSeries = [];
     detailedClone.pendingFlowConfirmations = [];
+    detailedClone.notes = '';
+    detailedClone.cycleStats = scrubCycleStatsForViewer(payload.cycleStats, { stripAssessment: false });
     if (Array.isArray(detailedClone.dayTimeline)) {
         const allowIntimacy = Boolean(payload.shareIntimacyWithPartner);
         detailedClone.dayTimeline = detailedClone.dayTimeline.map((entry) => ({
@@ -1159,6 +1505,8 @@ function filterPeriodResponseForViewer(payload, { isOwner, shareLevel = 'gentle'
         detailedClone.reminders = {
             ...detailedClone.reminders,
             pillEnabled: false,
+            discreetMode: false,
+            partnerDiscreetMode: Boolean(detailedClone.reminders.partnerDiscreetMode),
         };
     }
     return detailedClone;
@@ -1175,11 +1523,13 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
     const trackingGoal = ['health', 'avoid_pregnancy', 'conceive'].includes(options.trackingGoal)
         ? options.trackingGoal
         : 'health';
+    const hormonalContraception = Boolean(options.hormonalContraception);
 
     const daysSinceLast = diffDaysYMD(lastPeriodDateFormatted, todayYmd);
 
     // Handle future date edge-case
     if (daysSinceLast < 0) {
+        const daysAhead = Math.abs(daysSinceLast);
         return {
             configured: true,
             lastPeriodDate: lastPeriodDateFormatted,
@@ -1188,39 +1538,42 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
             cycleLength,
             periodDuration,
             currentCycleDay: 1,
-            daysUntilNext: cycleLength,
-            ovulationDay: Math.max(periodDuration + 2, cycleLength - lutealLength),
-            fertileWindowStart: Math.max(periodDuration + 1, cycleLength - lutealLength - 5),
-            fertileWindowEnd: Math.min(cycleLength - 1, cycleLength - lutealLength + 1),
-            phase: 'menstrual',
-            phaseName: 'Pha Hành Kinh',
-            phaseEmoji: '🍓',
-            fertility: 'very_low',
-            fertilityLabel: 'Rất Thấp (< 1%)',
-            fertilityChancePercent: 1,
-            estrogenLevel: 'Mức đáy',
-            progesteroneLevel: 'Mức đáy',
-            estrogenScore: 0.15,
-            progesteroneScore: 0.10,
-            energyScore: 30,
-            status: 'period',
-            isPeriodToday: true,
-            isPmsToday: false,
+            daysUntilNext: daysAhead,
+            ovulationDay: hormonalContraception ? 0 : Math.max(periodDuration + 2, cycleLength - lutealLength),
+            fertileWindowStart: hormonalContraception ? 0 : Math.max(periodDuration + 1, cycleLength - lutealLength - 5),
+            fertileWindowEnd: hormonalContraception ? 0 : Math.min(cycleLength - 1, cycleLength - lutealLength + 1),
+            phase: 'luteal',
+            phaseName: hormonalContraception ? 'Sắp Tới Kỳ Nghỉ Thuốc' : 'Sắp Đến Kỳ',
+            phaseEmoji: '',
+            fertility: hormonalContraception ? 'suppressed' : 'very_low',
+            fertilityLabel: hormonalContraception ? 'Đang dùng tránh thai nội tiết' : 'Rất Thấp (< 1%)',
+            fertilityChancePercent: hormonalContraception ? 0 : 1,
+            estrogenLevel: hormonalContraception ? 'Ổn định theo thuốc' : 'Mức đáy',
+            progesteroneLevel: hormonalContraception ? 'Ổn định theo thuốc' : 'Mức đáy',
+            estrogenScore: 0.25,
+            progesteroneScore: 0.20,
+            energyScore: 60,
+            status: 'pms',
+            isPeriodToday: false,
+            isPmsToday: daysAhead <= 4,
             isOvulationToday: false,
             isDynamicShifted: false,
             daysLate: 0,
             trackingGoal,
-            title: 'Kỳ Kinh Mới 🍓',
-            advice: 'Nàng vừa cập nhật ngày bắt đầu kỳ mới. Hãy giữ ấm bụng và nghỉ ngơi nhé 💕',
+            hormonalContraception,
+            title: hormonalContraception ? 'Sắp Tới Kỳ Nghỉ Thuốc' : 'Sắp Đến Kỳ Kinh',
+            advice: 'Bạn vừa đặt mốc kỳ sắp tới. Hãy giữ ấm cơ thể và nghỉ ngơi điều độ nhé.',
+            adviceForSelf: 'Bạn vừa đặt mốc kỳ sắp tới. Hãy giữ ấm cơ thể và nghỉ ngơi điều độ nhé.',
+            adviceForPartner: 'Người ấy vừa cập nhật lịch chu kỳ. Hãy quan tâm nhẹ nhàng và chuẩn bị đồ ấm nhé.',
         };
     }
 
     let effectiveCycleLength = clampInt(cycleLength, 20, 45, 28);
-    let ovulationDay = Math.max(periodDuration + 2, effectiveCycleLength - lutealLength);
+    let ovulationDay = hormonalContraception ? 0 : Math.max(periodDuration + 2, effectiveCycleLength - lutealLength);
     let isDynamicShifted = false;
 
     const biomarkerOvulYmd = normalizeYMD(options.biomarkerOvulationYmd);
-    if (biomarkerOvulYmd) {
+    if (biomarkerOvulYmd && !hormonalContraception) {
         const diffFromStart = diffDaysYMD(lastPeriodDateFormatted, biomarkerOvulYmd);
         if (diffFromStart >= periodDuration && diffFromStart <= effectiveCycleLength + 9) {
             const shiftedCycleLen = clampInt(diffFromStart + 1 + lutealLength, 21, 55, effectiveCycleLength);
@@ -1232,11 +1585,11 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
         }
     }
 
-    const fertileWindowStart = Math.max(periodDuration + 1, ovulationDay - 5);
-    const fertileWindowEnd = Math.min(effectiveCycleLength - 1, ovulationDay + 1);
+    const fertileWindowStart = hormonalContraception ? 0 : Math.max(periodDuration + 1, ovulationDay - 5);
+    const fertileWindowEnd = hormonalContraception ? 0 : Math.min(effectiveCycleLength - 1, ovulationDay + 1);
 
     const nextPeriodDateStr = addDaysYMD(lastPeriodDateFormatted, effectiveCycleLength);
-    const ovulationDateStr = addDaysYMD(lastPeriodDateFormatted, ovulationDay - 1);
+    const ovulationDateStr = hormonalContraception ? null : addDaysYMD(lastPeriodDateFormatted, ovulationDay - 1);
 
     const todayPainLevel = clampInt(options.todayPainLevel, 0, 4, 0);
     const todaySymptoms = Array.isArray(options.todaySymptoms) ? options.todaySymptoms : [];
@@ -1253,14 +1606,16 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
         // Amendment #1: Direct YYYY-MM-DD comparison (zero diffDays sign ambiguity)
         const isSnoozed = Boolean(snoozeUntilYmd && todayYmd <= snoozeUntilYmd);
         const longLateCheckIn = daysLate >= 7;
-        const withinExpected = daysLate > 0 && (
+        const isExpectedToday = daysLate === 0;
+        const withinExpected = isExpectedToday || (daysLate > 0 && (
             isIrregular
                 ? daysLate <= Math.max(4, Math.ceil(stdDevVal))
                 : (stdDevVal >= 1.0 && daysLate <= Math.ceil(stdDevVal))
-        );
+        ));
         const statusCode = isSnoozed
             ? 'snoozed_waiting'
             : (withinExpected ? 'in_expected_window' : 'late');
+        const latePhaseLabel = hormonalContraception ? 'Quá Lịch Nghỉ Thuốc' : 'Chậm Kinh';
         return {
             configured: true,
             lastPeriodDate: lastPeriodDateFormatted,
@@ -1276,18 +1631,18 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
             phase: (isSnoozed || withinExpected) ? 'luteal' : 'late',
             phaseName: isSnoozed
                 ? 'Đang chờ kỳ ghé'
-                : (withinExpected
-                    ? 'Trong khoảng dự kiến'
-                    : (daysLate === 0 ? 'Dự Kiến Đến Kỳ' : 'Chậm Kinh')),
-            phaseEmoji: (isSnoozed || withinExpected) ? '🌷' : '⚠️',
+                : (isExpectedToday
+                    ? (hormonalContraception ? 'Dự Kiến Nghỉ Thuốc' : 'Dự Kiến Đến Kỳ')
+                    : (withinExpected ? 'Trong khoảng dự kiến' : latePhaseLabel)),
+            phaseEmoji: '',
             snoozedUntil: isSnoozed ? snoozeUntilYmd : null,
             longLateCheckIn,
             isIrregular,
-            fertility: 'low',
-            fertilityLabel: 'Thấp (Biến động)',
-            fertilityChancePercent: 3,
-            estrogenLevel: 'Biến động',
-            progesteroneLevel: 'Biến động',
+            fertility: hormonalContraception ? 'suppressed' : 'low',
+            fertilityLabel: hormonalContraception ? 'Đang dùng tránh thai nội tiết' : 'Thấp (Biến động)',
+            fertilityChancePercent: hormonalContraception ? 0 : 3,
+            estrogenLevel: hormonalContraception ? 'Ổn định theo thuốc' : 'Biến động',
+            progesteroneLevel: hormonalContraception ? 'Ổn định theo thuốc' : 'Biến động',
             estrogenScore: 0.30,
             progesteroneScore: 0.45,
             energyScore: Math.max(20, 50 - fatiguePenalty),
@@ -1298,26 +1653,29 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
             isDynamicShifted,
             daysLate,
             trackingGoal,
-            title: withinExpected
-                ? `Trong khoảng dự kiến đến kỳ (+${daysLate} ngày) 🌷`
-                : (daysLate === 0
-                    ? 'Dự Kiến Có Kinh Hôm Nay 🍓'
-                    : `Chậm Kinh ${daysLate} Ngày ⚠️`),
-            advice: withinExpected
-                ? `Dựa trên biên độ dao động (±${stdDevVal.toFixed(1)} ngày) của các chu kỳ trước, hôm nay vẫn nằm trong khoảng dự kiến đến kỳ.`
-                : (daysLate === 0
-                    ? 'Hôm nay là ngày dự kiến bắt đầu kỳ dâu mới. Nàng hãy giữ ấm bụng, uống nước ấm và chuẩn bị đồ ấm nhé 💕'
-                    : `Kỳ dâu đã quá dự kiến ${daysLate} ngày. Nàng hãy nghỉ ngơi nhiều hơn, giữ tinh thần thư giãn và kiểm tra thêm nếu cần nhé 💕`),
-            adviceForSelf: withinExpected
-                ? `Vẫn nằm trong độ lệch bình thường của bạn (±${stdDevVal.toFixed(1)} ngày). Khi bắt đầu có kinh, chạm đánh dấu ngày đầu kỳ nhé 🌷`
-                : (daysLate === 0
-                    ? 'Hôm nay là ngày dự kiến đến kỳ! Nếu đã bắt đầu có kinh, bạn chạm "Đánh dấu bắt đầu kỳ" để app đồng bộ lịch chuẩn nhé 💕'
-                    : `Kỳ dâu đã trễ ${daysLate} ngày so với dự kiến. Thư giãn, ngủ đủ giấc; nếu có sinh hoạt không bảo vệ trong kỳ vừa qua thì cân nhắc thử que HCG buổi sáng nhé.`),
-            adviceForPartner: withinExpected
-                ? 'Hôm nay nằm trong khoảng dự kiến đến kỳ của người ấy. Quan tâm nhẹ nhàng và chuẩn bị sẵn trà ấm nhé 🌷'
-                : (daysLate === 0
-                    ? 'Hôm nay là ngày dự kiến người ấy đến kỳ dâu. Nhớ quan tâm nhẹ nhàng và chuẩn bị sẵn trà ấm nhé 💕'
-                    : `Kỳ dâu của người ấy đang trễ ${daysLate} ngày. Ở bên động viên nhẹ nhàng, đừng để nàng bị căng thẳng nhé 💕`),
+            hormonalContraception,
+            title: isExpectedToday
+                ? (hormonalContraception ? 'Dự Kiến Kỳ Nghỉ Thuốc Hôm Nay' : 'Dự Kiến Có Kinh Hôm Nay')
+                : (withinExpected
+                    ? `Trong khoảng dự kiến đến kỳ (+${daysLate} ngày)`
+                    : `${latePhaseLabel} ${daysLate} Ngày`),
+            advice: isExpectedToday
+                ? 'Hôm nay là ngày dự kiến bắt đầu kỳ mới. Bạn hãy giữ ấm bụng, uống nước ấm và nghỉ ngơi dịu dàng nhé.'
+                : (withinExpected
+                    ? `Dựa trên biên độ dao động (±${stdDevVal.toFixed(1)} ngày) của các chu kỳ trước, hôm nay vẫn nằm trong khoảng dự kiến đến kỳ.`
+                    : `Kỳ đã quá dự kiến ${daysLate} ngày. Bạn hãy nghỉ ngơi nhiều hơn, giữ tinh thần thư giãn và theo dõi thêm nhé.`),
+            adviceForSelf: isExpectedToday
+                ? 'Hôm nay là ngày dự kiến đến kỳ! Nếu đã bắt đầu có kinh, bạn chạm "Đánh dấu bắt đầu kỳ" để app đồng bộ lịch chuẩn nhé.'
+                : (withinExpected
+                    ? `Vẫn nằm trong độ lệch bình thường của bạn (±${stdDevVal.toFixed(1)} ngày). Khi bắt đầu có kinh, chạm đánh dấu ngày đầu kỳ nhé.`
+                    : (hormonalContraception
+                        ? `Đã quá ngày nghỉ thuốc dự kiến ${daysLate} ngày. Ra máu nghỉ thuốc đôi khi rất ít hoặc vắng mặt; nếu bạn từng quên viên thuốc trong vỉ vừa qua, hãy thử que HCG để an tâm nhé.`
+                        : `Kỳ kinh đã trễ ${daysLate} ngày so với dự kiến. Thư giãn, ngủ đủ giấc; nếu có sinh hoạt không bảo vệ trong kỳ vừa qua thì cân nhắc thử que HCG buổi sáng nhé.`)),
+            adviceForPartner: isExpectedToday
+                ? 'Hôm nay là ngày dự kiến người ấy đến kỳ. Nhớ quan tâm nhẹ nhàng và chuẩn bị sẵn trà ấm nhé.'
+                : (withinExpected
+                    ? 'Hôm nay nằm trong khoảng dự kiến đến kỳ của người ấy. Quan tâm nhẹ nhàng và chuẩn bị sẵn trà ấm nhé.'
+                    : `Kỳ của người ấy đang trễ ${daysLate} ngày. Ở bên động viên nhẹ nhàng, đừng để người thương bị căng thẳng nhé.`),
         };
     }
 
@@ -1347,22 +1705,65 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
     if (normalizedDay <= periodDuration) {
         const flowProgress = periodDuration > 1 ? (normalizedDay - 1) / (periodDuration - 1) : 1;
         phase = 'menstrual';
-        phaseName = 'Pha Hành Kinh';
+        phaseName = hormonalContraception ? 'Kỳ Nghỉ Thuốc' : 'Pha Hành Kinh';
         phaseEmoji = '🍓';
         status = 'period';
-        fertility = 'very_low';
-        fertilityLabel = 'Rất Thấp (< 1% xác suất)';
-        fertilityChancePercent = 1;
-        estrogenLevel = 'Mức đáy';
-        progesteroneLevel = 'Mức đáy';
+        fertility = hormonalContraception ? 'suppressed' : 'very_low';
+        fertilityLabel = hormonalContraception ? 'Đang dùng tránh thai nội tiết' : 'Rất Thấp (< 1% xác suất)';
+        fertilityChancePercent = hormonalContraception ? 0 : 1;
+        estrogenLevel = hormonalContraception ? 'Ổn định theo thuốc' : 'Mức đáy';
+        progesteroneLevel = hormonalContraception ? 'Ổn định theo thuốc' : 'Mức đáy';
         estrogenScore = Number((0.12 + 0.10 * flowProgress).toFixed(2));
         progesteroneScore = Number((0.14 - 0.06 * flowProgress).toFixed(2));
         energyScore = 30 + Math.round(flowProgress * 12);
         isPeriodToday = true;
-        title = `Pha Hành Kinh (Ngày ${normalizedDay}/${periodDuration}) 🍓`;
-        advice = 'Estrogen & Progesterone ở mức thấp nhất. Dễ đau bụng dưới, mỏi lưng và mệt mỏi. Nhớ giữ ấm bụng, uống trà gừng ấm và nghỉ ngơi thật nhiều nhé!';
-        adviceForSelf = 'Hôm nay là ngày cần được chiều chuộng nhất! Giữ ấm bụng bằng túi chườm 40°C, uống nước ấm, bổ sung sắt và cho phép bản thân nghỉ ngơi nhé 🍓';
-        adviceForPartner = 'Người ấy đang trong ngày dâu nên dễ đau bụng & mệt mỏi. Chủ động pha trà gừng ấm, chuẩn bị túi chườm và ôm dỗ nhẹ nhàng nhé 🍓';
+        title = hormonalContraception
+            ? `Kỳ Nghỉ Thuốc (Ngày ${normalizedDay}/${periodDuration})`
+            : `Pha Hành Kinh (Ngày ${normalizedDay}/${periodDuration}) 🍓`;
+        advice = hormonalContraception
+            ? 'Giai đoạn ra máu theo lịch dùng thuốc nội tiết. Giữ ấm bụng, uống đủ nước và nghỉ ngơi dịu dàng nhé.'
+            : 'Estrogen & Progesterone ở mức thấp nhất. Dễ đau bụng dưới, mỏi lưng và mệt mỏi. Nhớ giữ ấm bụng, uống trà gừng ấm và nghỉ ngơi thật nhiều nhé!';
+        adviceForSelf = hormonalContraception
+            ? 'Bạn đang trong ngày ra máu nghỉ thuốc. Nhớ giữ ấm bụng và quay lại viên thuốc đầu vỉ mới đúng lịch nhé!'
+            : 'Hôm nay là ngày cần được chiều chuộng nhất! Giữ ấm bụng bằng túi chườm 40°C, uống nước ấm, bổ sung sắt và cho phép bản thân nghỉ ngơi nhé 🍓';
+        adviceForPartner = 'Người ấy đang trong ngày nhạy cảm, dễ mỏi mệt. Chủ động pha trà ấm, chuẩn bị túi chườm và ôm dỗ nhẹ nhàng nhé.';
+    } else if (hormonalContraception) {
+        if (daysUntilNext <= 4) {
+            phase = 'luteal';
+            phaseName = 'Sắp Tới Kỳ Nghỉ Thuốc';
+            phaseEmoji = '🌙';
+            status = 'pms';
+            fertility = 'suppressed';
+            fertilityLabel = 'Đang dùng tránh thai nội tiết';
+            fertilityChancePercent = 0;
+            estrogenLevel = 'Ổn định theo thuốc';
+            progesteroneLevel = 'Ổn định theo thuốc';
+            estrogenScore = 0.35;
+            progesteroneScore = 0.48;
+            energyScore = 54;
+            isPmsToday = true;
+            title = `Sắp Tới Kỳ Nghỉ Thuốc (Còn ${daysUntilNext} ngày)`;
+            advice = 'Sắp bước vào tuần nghỉ thuốc hoặc cuối vỉ. Giữ nhịp sinh hoạt nhẹ nhàng và uống thuốc đúng giờ.';
+            adviceForSelf = 'Còn vài ngày nữa tới kỳ nghỉ thuốc theo lịch. Duy trì uống thuốc đều giờ và ngủ sớm nhé!';
+            adviceForPartner = 'Sắp tới ngày nhạy cảm của người ấy. Quan tâm nhẹ nhàng và chuẩn bị sẵn món ấm người ấy thích nhé.';
+        } else {
+            phase = 'follicular';
+            phaseName = 'Chu Kỳ Dùng Thuốc Nội Tiết';
+            phaseEmoji = '🌱';
+            status = 'normal';
+            fertility = 'suppressed';
+            fertilityLabel = 'Đang dùng tránh thai nội tiết';
+            fertilityChancePercent = 0;
+            estrogenLevel = 'Ổn định theo thuốc';
+            progesteroneLevel = 'Ổn định theo thuốc';
+            estrogenScore = 0.45;
+            progesteroneScore = 0.45;
+            energyScore = 76;
+            title = 'Chu Kỳ Dùng Thuốc Nội Tiết';
+            advice = 'Nhịp nội tiết được duy trì ổn định, rụng trứng được ức chế khi sử dụng đều đặn đúng giờ.';
+            adviceForSelf = 'Nhịp nội tiết đang ổn định nhờ biện pháp tránh thai nội tiết. Chỉ cần duy trì uống thuốc đúng giờ mỗi ngày và theo dõi thêm nếu có quên thuốc nhé.';
+            adviceForPartner = 'Năng lượng của người ấy đang ổn định. Đây là thời điểm dễ chịu để cùng nhau lên kế hoạch hẹn hò hoặc thư giãn nhẹ nhàng.';
+        }
     } else if (normalizedDay < fertileWindowStart) {
         const span = Math.max(1, fertileWindowStart - periodDuration - 1);
         const pos = Math.min(1, Math.max(0, (normalizedDay - periodDuration - 1) / span));
@@ -1513,6 +1914,7 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
         isDynamicShifted,
         daysLate: 0,
         trackingGoal,
+        hormonalContraception,
         title,
         advice,
         adviceForSelf,
@@ -1523,8 +1925,9 @@ function calculatePeriodStatus(lastPeriodDateStr, cycleLength = 28, periodDurati
 /**
  * Shared engine computation used by both GET /couple/period and Cron Reminders.
  */
-async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride = null, todayYmdOverride = null) {
+async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride = null, todayYmdOverride = null, snapshotOpts = {}) {
     await ensurePeriodTables(pool);
+    const forCron = Boolean(snapshotOpts?.forCron);
 
     const result = await pool.query(
         `SELECT last_period_date::text as last_period_date, cycle_length, period_duration, notes,
@@ -1533,7 +1936,11 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
                 reminder_partner_before, reminder_hour, pill_reminder_enabled, pill_reminder_time,
                 luteal_length_override, share_intimacy_with_partner,
                 is_irregular, late_snooze_until::text as late_snooze_until,
-                last_prompt_dismissed_date::text as last_prompt_dismissed_date, updated_at
+                last_prompt_dismissed_date::text as last_prompt_dismissed_date,
+                hormonal_contraception, discreet_notifications,
+                partner_discreet_notifications,
+                local_reminders_valid_until, partner_local_reminders_valid_until,
+                updated_at
          FROM couple_period_settings
          WHERE couple_room_id = $1`,
         [coupleRoomId]
@@ -1546,6 +1953,7 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
             `SELECT u.id FROM users u
              JOIN couple_rooms cr ON (u.id = cr.user_a_id OR u.id = cr.user_b_id)
              WHERE cr.id = $1 AND u.gender = 'female'
+             ORDER BY (cr.user_a_id = u.id) DESC, u.created_at ASC
              LIMIT 1`,
             [coupleRoomId]
         );
@@ -1573,14 +1981,19 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
 
     const shareLevel = row?.share_level || 'gentle';
     const hiddenForRoom = Boolean(row?.hidden_for_room);
-    const trackingGoal = row?.tracking_goal || 'health';
+    const hormonalContraception = Boolean(row?.hormonal_contraception);
+    const rawTrackingGoal = row?.tracking_goal || 'health';
+    const trackingGoal = (hormonalContraception && rawTrackingGoal === 'conceive') ? 'health' : rawTrackingGoal;
     const tzOffsetMinutes = tzOverride !== null
         ? clampInt(tzOverride, -720, 840, 420)
         : clampInt(row?.tz_offset_minutes, -720, 840, 420);
     const reminders = extractRemindersFromRow(row);
+    const careLoop = forCron
+        ? { activeSos: null, latestCareEvent: null, careTimeline: [] }
+        : await loadRecentCareLoop(pool, coupleRoomId, femaleUserId);
 
     if (!row || !row.last_period_date) {
-        const stats = await computeCycleStats(pool, coupleRoomId, row?.cycle_length || 28, row?.period_duration || 5);
+        const stats = forCron ? null : await computeCycleStats(pool, coupleRoomId, row?.cycle_length || 28, row?.period_duration || 5);
         const todayYmdUnconf = todayYmdOverride || getLocalTodayYMD(tzOffsetMinutes);
         return filterPeriodResponseForViewer({
             configured: false,
@@ -1589,6 +2002,8 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
             settingsCycleLength: row?.cycle_length || 28,
             settingsPeriodDuration: row?.period_duration || 5,
             isIrregular: Boolean(row?.is_irregular),
+            hormonalContraception,
+            pregnancyPending: false,
             lateSnoozeUntil: null,
             lastPromptDismissedDate: null,
             femaleUserId,
@@ -1597,12 +2012,17 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
             hiddenForRoom,
             trackingGoal,
             reminders,
+            localRemindersValidUntil: row?.local_reminders_valid_until || null,
+            partnerLocalRemindersValidUntil: row?.partner_local_reminders_valid_until || null,
             cycleStats: stats,
             symptomPatterns: [],
             dayTimeline: [],
             predictionMeta: null,
             pendingFlowConfirmations: [],
             partnerCareForecast: null,
+            activeSos: careLoop.activeSos,
+            latestCareEvent: careLoop.latestCareEvent,
+            careTimeline: careLoop.careTimeline,
         }, { isOwner: isCurrentUserFemale === true, shareLevel, hiddenForRoom });
     }
 
@@ -1644,13 +2064,30 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
     const recent90Logs = recentLogsAll.filter(l => diffDaysYMD(l.log_date, todayYmd) <= 90);
     const recent30Logs = recent90Logs.filter(l => diffDaysYMD(l.log_date, todayYmd) <= 30 && diffDaysYMD(l.log_date, todayYmd) >= -1);
     const lastPeriodYmd = normalizeYMD(row.last_period_date);
+    const activeCycleLogs = recentLogsAll.filter(
+        l => diffDaysYMD(lastPeriodYmd, l.log_date) >= 0 && diffDaysYMD(l.log_date, todayYmd) >= -1
+    );
+
+    // Detect active positive HCG test in current cycle (without a newer confirmed menstrual flow)
+    const positiveHcgLog = activeCycleLogs.find(l => l.hcg_test === 'positive');
+    const hasNewerConfirmedFlow = positiveHcgLog
+        ? activeCycleLogs.some(
+            l =>
+                (parseInt(l.flow_level ?? 0, 10) || 0) >= 2 &&
+                l.flow_intent !== 'midcycle' &&
+                diffDaysYMD(positiveHcgLog.log_date, l.log_date) > 0
+        )
+        : false;
+    const pregnancyPending = Boolean(positiveHcgLog && !hasNewerConfirmedFlow);
 
     // Compute pending flow confirmations purely (without mutating DB on read!)
-    const { pendingFlowConfirmations } = computeCyclesFromLogs({
-        logs: recentLogsAll.filter(l => (parseInt(l.flow_level ?? 0, 10) || 0) > 0),
-        existingCycles: cycleStats.cycles,
-        todayYmd,
-    });
+    const { pendingFlowConfirmations } = forCron
+        ? { pendingFlowConfirmations: [] }
+        : computeCyclesFromLogs({
+            logs: recentLogsAll.filter(l => (parseInt(l.flow_level ?? 0, 10) || 0) > 0),
+            existingCycles: cycleStats.cycles,
+            todayYmd,
+        });
 
     // Learn personal luteal length (filters out <10 or >17 outliers before averaging; needs >=3 samples)
     const lutealInfo = learnLutealLength({
@@ -1660,17 +2097,21 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         detectBbtShiftFn: detectBbtShift,
     });
 
-    // Detect biomarkers INSIDE active cycle (multi-surge LH aware!)
-    const bbtShift = detectBbtShift(
-        recent30Logs.filter(l => diffDaysYMD(lastPeriodYmd, l.log_date) >= 0)
-    );
-    const chosenLhSurge = pickLhSurge(recent30Logs, lastPeriodYmd, todayYmd, bbtShift);
+    // Detect biomarkers across the ENTIRE active cycle (not truncated at 30 days!), suppressed under hormonal contraception
+    const bbtShift = (hormonalContraception || pregnancyPending)
+        ? { detected: false, ovulationDate: null }
+        : detectBbtShift(activeCycleLogs);
+    const chosenLhSurge = (hormonalContraception || pregnancyPending)
+        ? null
+        : pickLhSurge(activeCycleLogs, lastPeriodYmd, todayYmd, bbtShift);
 
     let biomarkerOvulationYmd = null;
-    if (chosenLhSurge?.ovulationYmd) {
-        biomarkerOvulationYmd = chosenLhSurge.ovulationYmd;
-    } else if (bbtShift.detected && bbtShift.ovulationDate) {
-        biomarkerOvulationYmd = bbtShift.ovulationDate;
+    if (!hormonalContraception && !pregnancyPending) {
+        if (chosenLhSurge?.ovulationYmd) {
+            biomarkerOvulationYmd = chosenLhSurge.ovulationYmd;
+        } else if (bbtShift.detected && bbtShift.ovulationDate) {
+            biomarkerOvulationYmd = bbtShift.ovulationDate;
+        }
     }
 
     const todayLog = recent30Logs.find(l => l.log_date === todayYmd);
@@ -1687,53 +2128,75 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
             lateSnoozeUntil: row?.late_snooze_until || null,
             biomarkerOvulationYmd,
             trackingGoal,
+            hormonalContraception,
             todayPainLevel: todayLog?.pain_level ?? 0,
             todaySymptoms: Array.isArray(todayLog?.symptoms) ? todayLog.symptoms : [],
         }
     );
 
-    // 1. Emergency Contraceptive 72h Golden Window Check (strict fertile-window aware!)
+    const hadRecentMissedOrLatePill = recent30Logs.some((l) => {
+        const d = diffDaysYMD(l.log_date, todayYmd);
+        return d >= 0 && d <= 3 && (l.pill_status === 'missed' || l.pill_status === 'late');
+    });
+
+    const hasEcWithinWindow = (intimacyDateYmd) => activeCycleLogs.some((cLog) => {
+        if (cLog.contraceptive !== 'emergency_pill_72h') return false;
+        const delta = diffDaysYMD(intimacyDateYmd, cLog.log_date);
+        return delta >= 0 && delta <= 3;
+    });
+
+    // 1. Emergency Contraceptive 72h Golden Window Check (strict fertile-window, next-day EC & hormonal-contraception aware!)
     let emergencyAlert = null;
     let emergencyPillNotice = null;
-    for (const l of recent30Logs) {
+    for (const l of activeCycleLogs) {
         if (l.contraceptive === 'emergency_pill_72h' && !emergencyPillNotice) {
-            emergencyPillNotice = 'Lưu ý y khoa: Bạn đã dùng viên tránh thai khẩn cấp trong chu kỳ này. Thuốc có thể gây ra máu ít hoặc khiến kỳ dâu tới sớm/muộn 3–7 ngày.';
+            emergencyPillNotice = 'Lưu ý y khoa: Bạn đã dùng viên tránh thai khẩn cấp trong chu kỳ này. Thuốc có thể gây ra máu ít hoặc khiến kỳ tới sớm/muộn 3–7 ngày.';
         }
-        if (l.intimacy === 'unprotected' && l.contraceptive !== 'emergency_pill_72h' && !emergencyAlert) {
-            const diffDays = diffDaysYMD(l.log_date, todayYmd);
-            if (diffDays >= 0 && diffDays <= 3) {
-                const cycleDayAtIntimacy = diffDaysYMD(lastPeriodYmd, l.log_date) + 1;
-                const inFertileRiskWindow =
-                    cycleDayAtIntimacy >= (statusData.fertileWindowStart - 2) &&
-                    cycleDayAtIntimacy <= (statusData.fertileWindowEnd + 1);
-                const hoursLeft = Math.max(1, (3 - diffDays) * 24);
-                if (inFertileRiskWindow) {
-                    emergencyAlert = {
-                        active: true,
-                        intimacyDate: l.log_date,
-                        hoursLeft,
-                        inFertileWindow: true,
-                        level: 'urgent',
-                        title: `Khung giờ vàng tránh thai khẩn cấp (~còn ${hoursLeft}h) ⚠️`,
-                        message: `Ghi nhận quan hệ không bảo vệ ngày ${l.log_date} (nằm gần cửa sổ thụ thai). Nếu chưa có kế hoạch đón bé, cân nhắc tham khảo biện pháp khẩn cấp trước mốc 72h nhé 💕`,
-                    };
-                } else {
-                    emergencyAlert = {
-                        active: true,
-                        intimacyDate: l.log_date,
-                        hoursLeft,
-                        inFertileWindow: false,
-                        level: 'info',
-                        title: 'Ghi nhận quan hệ ngoài cửa sổ thụ thai',
-                        message: `Ngày ${l.log_date} nằm ngoài vùng rụng trứng ước tính (nguy cơ thấp theo lịch), tuy nhiên vẫn nên theo dõi chu kỳ đều đặn nếu chưa có kế hoạch nhé.`,
-                    };
+    }
+    if (!pregnancyPending && (!hormonalContraception || hadRecentMissedOrLatePill)) {
+        for (const l of recent30Logs) {
+            if (l.intimacy === 'unprotected' && !hasEcWithinWindow(l.log_date) && !emergencyAlert) {
+                const diffDays = diffDaysYMD(l.log_date, todayYmd);
+                if (diffDays >= 0 && diffDays <= 3) {
+                    const cycleDayAtIntimacy = diffDaysYMD(lastPeriodYmd, l.log_date) + 1;
+                    const inFertileRiskWindow = (hormonalContraception && hadRecentMissedOrLatePill) || (
+                        !hormonalContraception &&
+                        statusData.fertileWindowStart > 0 &&
+                        statusData.fertileWindowEnd > 0 &&
+                        cycleDayAtIntimacy >= (statusData.fertileWindowStart - 2) &&
+                        cycleDayAtIntimacy <= (statusData.fertileWindowEnd + 1)
+                    );
+                    const hoursLeft = Math.max(1, (3 - diffDays) * 24);
+                    if (inFertileRiskWindow) {
+                        emergencyAlert = {
+                            active: true,
+                            intimacyDate: l.log_date,
+                            hoursLeft,
+                            inFertileWindow: true,
+                            level: 'urgent',
+                            title: `Khung giờ vàng tránh thai khẩn cấp (~còn ${hoursLeft}h)`,
+                            message: hormonalContraception
+                                ? `Ghi nhận quan hệ không bảo vệ ngày ${l.log_date} kèm quên/trễ thuốc tránh thai. Nếu chưa có kế hoạch đón bé, bạn nên tham khảo biện pháp khẩn cấp trước mốc 72h.`
+                                : `Ghi nhận quan hệ không bảo vệ ngày ${l.log_date} (nằm gần cửa sổ thụ thai). Nếu chưa có kế hoạch đón bé, cân nhắc tham khảo biện pháp khẩn cấp trước mốc 72h nhé.`,
+                        };
+                    } else {
+                        emergencyAlert = {
+                            active: true,
+                            intimacyDate: l.log_date,
+                            hoursLeft,
+                            inFertileWindow: false,
+                            level: 'info',
+                            title: 'Ghi nhận quan hệ ngoài cửa sổ thụ thai',
+                            message: `Ngày ${l.log_date} nằm ngoài vùng rụng trứng ước tính (nguy cơ thấp theo lịch), tuy nhiên vẫn nên theo dõi chu kỳ đều đặn nếu chưa có kế hoạch nhé.`,
+                        };
+                    }
                 }
             }
         }
     }
 
-    // 2. Real-time Biomarker Ovulation & Fertility Annotation
-    let fusedStatus = { ...statusData };
+    // 2. Real-time Biomarker Ovulation, Fertility & Pregnancy-Pending Annotation
+    let fusedStatus = { ...statusData, pregnancyPending };
     let biomarkerNote = null;
     let ovulationConfirmedByBiomarker = false;
 
@@ -1742,95 +2205,153 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         return (l.lh_test === 'positive' || l.lh_test === 'peak') && diffDays >= 0 && diffDays <= 2;
     });
 
-    if (latestLHWithin48h) {
+    if (pregnancyPending) {
+        fusedStatus = {
+            ...fusedStatus,
+            pregnancyPending: true,
+            nextPeriodDate: null,
+            ovulationDate: null,
+            daysUntilNext: 0,
+            daysLate: 0,
+            ovulationDay: 0,
+            fertileWindowStart: 0,
+            fertileWindowEnd: 0,
+            phase: 'pregnancy_pending',
+            phaseName: 'Đang theo dõi thai kỳ',
+            phaseEmoji: '',
+            status: 'pregnancy_pending',
+            isPeriodToday: false,
+            isPmsToday: false,
+            isOvulationToday: false,
+            fertility: 'pregnancy_pending',
+            fertilityLabel: 'Đang theo dõi thai kỳ',
+            fertilityChancePercent: 0,
+            title: 'Đã Ghi Nhận Que Thử HCG Dương Tính',
+            advice: 'Bạn đã ghi nhận que thử thai HCG Dương tính. Hãy đặt lịch khám sản phụ khoa để siêu âm xác nhận vị trí túi thai và bổ sung Axit Folic kịp thời nhé.',
+            adviceForSelf: 'Bạn đã ghi nhận que thử thai HCG Dương tính. Lịch nhắc kỳ kinh đã tạm dừng — hãy nghỉ ngơi nhẹ nhàng, bổ sung Axit Folic và đặt lịch khám sản phụ khoa nhé.',
+            adviceForPartner: 'Cùng người thương giữ tâm lý thật bình an, chăm sóc bữa ăn giấc ngủ và chuẩn bị lịch khám sản phụ khoa nhé.',
+        };
+    } else if (!hormonalContraception && latestLHWithin48h) {
         fusedStatus.phase = 'ovulation';
         fusedStatus.phaseName = 'Cửa Sổ Rụng Trứng (Que LH Xác Nhận)';
-        fusedStatus.phaseEmoji = '⭐';
+        fusedStatus.phaseEmoji = '';
         fusedStatus.fertility = 'peak';
-        fusedStatus.fertilityLabel = 'ĐỈNH ĐIỂM ⭐ (Que LH Dương Tính)';
+        fusedStatus.fertilityLabel = 'ĐỈNH ĐIỂM (Que LH Dương Tính)';
         fusedStatus.fertilityChancePercent = 32;
         fusedStatus.isOvulationToday = true;
         ovulationConfirmedByBiomarker = true;
         biomarkerNote = `Que LH ngày ${latestLHWithin48h.log_date} đạt đỉnh — trứng thường rụng trong 24–36h tới và kỳ tiếp theo đã tự cập nhật theo ngày rụng trứng!`;
-    } else if (bbtShift.detected) {
+    } else if (!hormonalContraception && bbtShift.detected) {
         ovulationConfirmedByBiomarker = true;
         biomarkerNote = `Thân nhiệt BBT tăng đều sau ngày ${bbtShift.ovulationDate} xác nhận pha hoàng thể đã bắt đầu${statusData.isDynamicShifted ? ' (lịch kỳ tới đã được điều chỉnh chuẩn theo thực tế).' : '.'}`;
-    } else if (todayLog?.cervical_mucus === 'eggwhite') {
+    } else if (!hormonalContraception && todayLog?.cervical_mucus === 'eggwhite') {
         fusedStatus.fertility = 'peak';
-        fusedStatus.fertilityLabel = 'ĐỈNH ĐIỂM ⭐ (Dịch nhầy lòng trắng)';
+        fusedStatus.fertilityLabel = 'ĐỈNH ĐIỂM (Dịch nhầy lòng trắng)';
         fusedStatus.fertilityChancePercent = 30;
         biomarkerNote = 'Dịch cổ tử cung dạng lòng trắng trứng cho thấy Estrogen đang đạt đỉnh — khả năng thụ thai ở mức cao!';
     }
 
-    // 3. Delayed Period & Pregnancy Risk Alert (respects personal stdDev!)
+    // 3. Delayed Period & Pregnancy Risk Alert (uses full activeCycleLogs, suppressed when HCG+ or EC taken within 72h!)
     let pregnancyRiskAlert = null;
     const hcgLateThreshold = Math.max(3, Math.ceil(cycleStats.stdDev || 0) + 2);
-    if (statusData.status === 'late' && statusData.daysLate >= hcgLateThreshold) {
-        const hadUnprotectedInCycle = recent30Logs.some(
-            l => l.intimacy === 'unprotected' && l.contraceptive !== 'emergency_pill_72h' && diffDaysYMD(lastPeriodYmd, l.log_date) >= 0
+    if (!pregnancyPending && statusData.status === 'late' && statusData.daysLate >= hcgLateThreshold) {
+        const hadUnprotectedInCycle = activeCycleLogs.some(
+            l => l.intimacy === 'unprotected' && !hasEcWithinWindow(l.log_date)
         );
         if (hadUnprotectedInCycle) {
             pregnancyRiskAlert = {
                 active: true,
                 daysLate: statusData.daysLate,
                 level: 'attention',
-                title: 'Gợi ý thử que HCG kiểm tra 🩺',
-                message: `Kỳ kinh đang trễ ${statusData.daysLate} ngày (vượt biên độ dao động thường lệ) và chu kỳ vừa qua có ghi nhận sinh hoạt không bảo vệ. Nàng nên thử que buổi sáng sớm để an tâm nhất nhé 💕`,
+                title: 'Gợi ý thử que HCG kiểm tra',
+                message: `Kỳ kinh đang trễ ${statusData.daysLate} ngày (vượt biên độ dao động thường lệ) và chu kỳ vừa qua có ghi nhận sinh hoạt không bảo vệ. Bạn nên thử que HCG bằng nước tiểu đầu tiên buổi sáng để an tâm nhất nhé.`,
             };
         }
     }
 
-    const symptomPatterns = computeSymptomPatterns(
-        recent90Logs,
-        cycleStats.cycles,
-        effectiveCycleLength,
-        effectiveDuration,
-        lutealInfo.length
-    );
-    const clinicalAlerts = buildClinicalAlerts(recent90Logs, fusedStatus, lastPeriodYmd, todayYmd);
-    const intimacyAnalytics = computeIntimacyAnalytics(
-        recent90Logs,
-        lastPeriodYmd,
-        fusedStatus.fertileWindowStart ?? 9,
-        fusedStatus.fertileWindowEnd ?? 15
-    );
-    const bbtSeries = buildBbtSeries(recent90Logs, lastPeriodYmd);
-    const cycleComparison = buildCycleComparison(
-        cycleStats.cycles,
-        recentLogsAll,
-        effectiveCycleLength,
-        effectiveDuration
-    );
-    const predictionMeta = buildPredictionMeta({
-        predictLengths: cycleStats.predictLengths || [],
-        stdDev: cycleStats.stdDev || 0,
-        effectiveCycleLength: fusedStatus.cycleLength,
-        lutealInfo,
-        nextPeriodDate: fusedStatus.nextPeriodDate,
-        ovulationDate: fusedStatus.ovulationDate,
-        ovulationConfirmedByBiomarker,
-        isDynamicShifted: fusedStatus.isDynamicShifted,
-        biomarkerNote,
-        unreliableSingleDayCount: cycleStats.unreliableSingleDayCount || 0,
-        isIrregular: Boolean(row?.is_irregular),
-    });
-    const dayTimeline = buildDayTimeline({
-        todayYmd,
-        lastPeriodYmd,
-        effectiveCycleLength: fusedStatus.cycleLength,
-        effectiveDuration,
-        ovulationDay: fusedStatus.ovulationDay,
-        fertileWindowStart: fusedStatus.fertileWindowStart,
-        fertileWindowEnd: fusedStatus.fertileWindowEnd,
-        predictionMeta,
-        statusData: fusedStatus,
-        cycles: cycleStats.cycles,
-        logs: recentLogsAll,
-    });
-    const partnerCareForecast = buildPartnerCareForecast({
-        statusData: fusedStatus,
-        symptomPatterns,
-    });
+    const symptomPatterns = forCron
+        ? []
+        : computeSymptomPatterns(
+            recent90Logs,
+            cycleStats.cycles,
+            effectiveCycleLength,
+            effectiveDuration,
+            lutealInfo.length,
+            hormonalContraception
+        );
+    const clinicalAlerts = forCron ? [] : buildClinicalAlerts(recent90Logs, fusedStatus, lastPeriodYmd, todayYmd);
+    const intimacyAnalytics = forCron
+        ? null
+        : computeIntimacyAnalytics(
+            recent90Logs,
+            lastPeriodYmd,
+            fusedStatus.fertileWindowStart ?? 0,
+            fusedStatus.fertileWindowEnd ?? 0
+        );
+    const bbtSeries = forCron ? [] : buildBbtSeries(recent90Logs, lastPeriodYmd);
+    const cycleComparison = forCron
+        ? []
+        : buildCycleComparison(
+            cycleStats.cycles,
+            recentLogsAll,
+            effectiveCycleLength,
+            effectiveDuration,
+            hormonalContraception,
+            lutealInfo.length
+        );
+    const predictionMeta = pregnancyPending
+        ? {
+            windowStart: null,
+            windowEnd: null,
+            windowRadiusDays: 0,
+            stdDev: Number((cycleStats.stdDev || 0).toFixed(2)),
+            confidenceScore: 0,
+            confidenceLabel: 'Đang theo dõi thai kỳ',
+            personalLutealLength: lutealInfo.length,
+            lutealSource: lutealInfo.source,
+            isIrregular: Boolean(row?.is_irregular),
+            hormonalContraception,
+            reasons: ['Đã ghi nhận que thử HCG Dương tính — hệ thống tạm dừng dự báo kỳ kinh mới cho tới khi bạn cập nhật lại.'],
+        }
+        : buildPredictionMeta({
+            predictLengths: cycleStats.predictLengths || [],
+            stdDev: cycleStats.stdDev || 0,
+            effectiveCycleLength: fusedStatus.cycleLength,
+            lutealInfo,
+            nextPeriodDate: fusedStatus.nextPeriodDate,
+            ovulationDate: fusedStatus.ovulationDate,
+            ovulationConfirmedByBiomarker,
+            isDynamicShifted: fusedStatus.isDynamicShifted,
+            biomarkerNote,
+            unreliableSingleDayCount: cycleStats.unreliableSingleDayCount || 0,
+            isIrregular: Boolean(row?.is_irregular),
+            hormonalContraception,
+        });
+    const dayTimeline = forCron
+        ? []
+        : buildDayTimeline({
+            todayYmd,
+            lastPeriodYmd,
+            effectiveCycleLength: fusedStatus.cycleLength,
+            effectiveDuration,
+            avgPeriodDuration: cycleStats.avgPeriodDuration || row.period_duration || 5,
+            ovulationDay: fusedStatus.ovulationDay,
+            fertileWindowStart: fusedStatus.fertileWindowStart,
+            fertileWindowEnd: fusedStatus.fertileWindowEnd,
+            predictionMeta,
+            statusData: fusedStatus,
+            cycles: cycleStats.cycles,
+            logs: recentLogsAll,
+            hormonalContraception,
+            pregnancyPending,
+        });
+    const partnerCareForecast = (forCron || pregnancyPending)
+        ? null
+        : buildPartnerCareForecast({
+            statusData: fusedStatus,
+            symptomPatterns,
+            shareLevel,
+        });
     const shareIntimacyWithPartner = shareLevel === 'detailed' && Boolean(row?.share_intimacy_with_partner);
 
     const rawPayload = {
@@ -1839,9 +2360,11 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         settingsCycleLength: row.cycle_length || 28,
         settingsPeriodDuration: row.period_duration || 5,
         isIrregular: Boolean(row?.is_irregular),
+        hormonalContraception,
+        pregnancyPending,
         lateSnoozeUntil: row?.late_snooze_until || null,
         lastPromptDismissedDate: row?.last_prompt_dismissed_date || null,
-        advice: isCurrentUserFemale !== false
+        advice: isCurrentUserFemale === true
             ? (fusedStatus.adviceForSelf || fusedStatus.advice)
             : (fusedStatus.adviceForPartner || fusedStatus.advice),
         cycleStats,
@@ -1849,6 +2372,9 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         dayTimeline,
         pendingFlowConfirmations,
         partnerCareForecast,
+        activeSos: careLoop.activeSos,
+        latestCareEvent: careLoop.latestCareEvent,
+        careTimeline: careLoop.careTimeline,
         emergencyAlert,
         emergencyPillNotice,
         pregnancyRiskAlert,
@@ -1870,6 +2396,7 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         tzOffsetMinutes,
         reminders,
         localRemindersValidUntil: row.local_reminders_valid_until || null,
+        partnerLocalRemindersValidUntil: row.partner_local_reminders_valid_until || null,
         updatedAt: row.updated_at,
     };
 
@@ -1878,6 +2405,26 @@ async function buildPeriodSnapshot(pool, coupleRoomId, viewerUserId, tzOverride 
         shareLevel,
         hiddenForRoom,
     });
+}
+
+/**
+ * Emits a privacy-safe sync signal to the partner ONLY when shareLevel !== 'private'.
+ * Never leaks raw bleeding dates, endDates, or flow intents over Socket.io.
+ */
+function emitPartnerPeriodSync(coupleRoomId, ownerUserId, ownerCtx = null) {
+    try {
+        if (ownerCtx && (ownerCtx.shareLevel === 'private' || ownerCtx.hiddenForRoom)) {
+            return;
+        }
+        const io = getIO();
+        if (io) {
+            io.to(`room:${coupleRoomId}`).except(`user:${ownerUserId}`).emit('period:cycles_updated', {
+                syncRequired: true,
+            });
+        }
+    } catch (err) {
+        logger.warn('[Period] Socket emit skipped:', err.message);
+    }
 }
 
 /**
@@ -1892,9 +2439,9 @@ async function getPeriodData(req, res) {
         }
 
         const currentUserId = req.dbUser?.id || req.user?.id;
+        const hasHeaderTz = hasExplicitTzParam(req);
+        const hasClock = hasExplicitClockParam(req);
         const { todayYmd, tzOffset: parsedTz } = resolveTodayYmd(req, 420);
-        const headerTz = req.headers?.['x-timezone-offset'];
-        const hasHeaderTz = headerTz !== undefined && String(headerTz).trim() !== '';
 
         if (hasHeaderTz) {
             pool.query(
@@ -1903,7 +2450,13 @@ async function getPeriodData(req, res) {
             ).catch(() => {});
         }
 
-        const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, currentUserId, hasHeaderTz ? parsedTz : null, todayYmd);
+        const snapshot = await buildPeriodSnapshot(
+            pool,
+            coupleRoomId,
+            currentUserId,
+            hasHeaderTz ? parsedTz : null,
+            hasClock ? todayYmd : null
+        );
         return res.json(snapshot);
     } catch (err) {
         logger.error('Error in getPeriodData:', err);
@@ -1924,24 +2477,6 @@ async function updatePeriodSettings(req, res) {
         }
 
         await ensurePeriodTables(pool);
-
-        const currentSetting = await pool.query(
-            `SELECT female_user_id, last_period_date::text as last_period_date, cycle_length, period_duration
-             FROM couple_period_settings WHERE couple_room_id = $1`,
-            [coupleRoomId]
-        );
-        const existingSettings = currentSetting.rows[0] || null;
-        let assignedFemaleId = existingSettings?.female_user_id;
-        if (!assignedFemaleId) {
-            const userRes = await pool.query('SELECT gender FROM users WHERE id = $1', [userId]);
-            if (userRes.rows[0]?.gender === 'female') {
-                assignedFemaleId = userId;
-            } else if (userRes.rows[0]?.gender === 'male') {
-                return res.status(403).json({ error: 'Chỉ bạn nữ mới có quyền cài đặt chu kỳ' });
-            }
-        } else if (assignedFemaleId !== userId) {
-            return res.status(403).json({ error: 'Chỉ bạn nữ mới có quyền cập nhật chu kỳ' });
-        }
 
         const {
             lastPeriodDate: rawLastPeriodDate,
@@ -1965,6 +2500,8 @@ async function updatePeriodSettings(req, res) {
             luteal_length_override,
             isIrregular: rawIsIrregular,
             is_irregular,
+            hormonalContraception: rawHormonalContraception,
+            hormonal_contraception,
             prefillDurationDays: rawPrefillDuration,
             prefill_duration_days,
         } = req.body || {};
@@ -1975,16 +2512,11 @@ async function updatePeriodSettings(req, res) {
         if (hasIncomingDate && !parsedStartYmd) {
             return res.status(400).json({ error: 'Ngày bắt đầu chu kỳ không hợp lệ' });
         }
-        if (!hasIncomingDate && !existingSettings?.last_period_date) {
-            return res.status(400).json({ error: 'Vui lòng chọn ngày bắt đầu chu kỳ đầu tiên' });
-        }
 
         const cycleLength = rawCycleLength ?? cycle_length;
         const periodDuration = rawPeriodDuration ?? period_duration;
         const hasCycleLen = cycleLength !== undefined && cycleLength !== null;
         const hasPeriodDur = periodDuration !== undefined && periodDuration !== null;
-        const cLen = hasCycleLen ? clampInt(cycleLength, 20, 45, 28) : (existingSettings?.cycle_length || 28);
-        const pDur = hasPeriodDur ? clampInt(periodDuration, 2, 10, 5) : (existingSettings?.period_duration || 5);
 
         const asFemale = rawAsFemale ?? as_female;
         const shareLevel = ['gentle', 'detailed', 'private'].includes(rawShareLevel ?? share_level)
@@ -1994,7 +2526,7 @@ async function updatePeriodSettings(req, res) {
         const shareIntimacyParam = typeof rawShareIntimacyVal === 'boolean' ? rawShareIntimacyVal : null;
         const hiddenForRoom = (rawHiddenForRoom ?? hidden_for_room);
         const trackingGoalRaw = rawTrackingGoal ?? tracking_goal;
-        const trackingGoal = ['health', 'avoid_pregnancy', 'conceive'].includes(trackingGoalRaw)
+        let trackingGoal = ['health', 'avoid_pregnancy', 'conceive'].includes(trackingGoalRaw)
             ? trackingGoalRaw
             : null;
         const rawLuteal = rawLutealOverride ?? luteal_length_override;
@@ -2006,27 +2538,65 @@ async function updatePeriodSettings(req, res) {
         const rawIrregVal = rawIsIrregular ?? is_irregular;
         const hasIrregularField = typeof rawIrregVal === 'boolean';
         const isIrregularParam = hasIrregularField ? rawIrregVal : null;
+        const rawHormonalVal = rawHormonalContraception ?? hormonal_contraception;
+        const hormonalContraceptionParam = typeof rawHormonalVal === 'boolean' ? rawHormonalVal : null;
+        if (hormonalContraceptionParam === true && trackingGoal === 'conceive') {
+            trackingGoal = 'health';
+        }
         const prefillDurationDays = (rawPrefillDuration ?? prefill_duration_days) === true;
+        const explicitTz = hasExplicitTzParam(req);
 
-        const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
-        const targetFemaleId = (asFemale === true || asFemale === 'true') ? userId : (assignedFemaleId || userId);
-        const effectiveStartYmd = parsedStartYmd || normalizeYMD(existingSettings?.last_period_date);
-        const dateActuallyChanged = Boolean(
-            parsedStartYmd && parsedStartYmd !== normalizeYMD(existingSettings?.last_period_date)
-        );
+        const txResult = await withPeriodTx(pool, coupleRoomId, async (client) => {
+            const currentSetting = await client.query(
+                `SELECT female_user_id, last_period_date::text as last_period_date, cycle_length, period_duration, tz_offset_minutes
+                 FROM couple_period_settings WHERE couple_room_id = $1`,
+                [coupleRoomId]
+            );
+            const existingSettings = currentSetting.rows[0] || null;
+            let assignedFemaleId = existingSettings?.female_user_id;
+            if (!assignedFemaleId) {
+                const userRes = await client.query('SELECT gender FROM users WHERE id = $1', [userId]);
+                if (userRes.rows[0]?.gender === 'female') {
+                    assignedFemaleId = userId;
+                } else if (userRes.rows[0]?.gender === 'male') {
+                    return { errorStatus: 403, errorMsg: 'Chỉ bạn nữ mới có quyền cài đặt chu kỳ' };
+                }
+            } else if (assignedFemaleId !== userId) {
+                return { errorStatus: 403, errorMsg: 'Chỉ bạn nữ mới có quyền cập nhật chu kỳ' };
+            }
 
-        await withPeriodTx(pool, coupleRoomId, async (client) => {
+            if (!hasIncomingDate && !existingSettings?.last_period_date) {
+                return { errorStatus: 400, errorMsg: 'Vui lòng chọn ngày bắt đầu chu kỳ đầu tiên' };
+            }
+
+            const savedTz = clampInt(existingSettings?.tz_offset_minutes, -720, 840, 420);
+            const { todayYmd, tzOffset } = resolveTodayYmd(req, savedTz);
+            if (parsedStartYmd && diffDaysYMD(todayYmd, parsedStartYmd) > 0) {
+                return { errorStatus: 400, errorMsg: 'Ngày bắt đầu chu kỳ không thể ở tương lai' };
+            }
+
+            const cLen = hasCycleLen ? clampInt(cycleLength, 20, 45, 28) : (existingSettings?.cycle_length || 28);
+            const pDur = hasPeriodDur ? clampInt(periodDuration, 2, 10, 5) : (existingSettings?.period_duration || 5);
+            const targetFemaleId = (asFemale === true || asFemale === 'true') ? userId : (assignedFemaleId || userId);
+            const effectiveStartYmd = parsedStartYmd || normalizeYMD(existingSettings?.last_period_date);
+            const dateActuallyChanged = Boolean(
+                parsedStartYmd && parsedStartYmd !== normalizeYMD(existingSettings?.last_period_date)
+            );
+            const tzToStore = explicitTz ? tzOffset : savedTz;
+
             await client.query(
                 `INSERT INTO couple_period_settings (
                     couple_room_id, last_period_date, cycle_length, period_duration, notes,
                     female_user_id, share_level, hidden_for_room, tracking_goal, tz_offset_minutes,
-                    share_intimacy_with_partner, luteal_length_override, is_irregular, updated_at
+                    share_intimacy_with_partner, luteal_length_override, is_irregular,
+                    hormonal_contraception, updated_at
                  )
                  VALUES (
                     $1, $2, $3, $4, $5, $6, COALESCE($7, 'gentle'), COALESCE($8, FALSE), COALESCE($9, 'health'), $10,
                     CASE WHEN COALESCE($7, 'gentle') = 'detailed' THEN COALESCE($11, FALSE) ELSE FALSE END,
                     $12,
                     COALESCE($15, FALSE),
+                    COALESCE($16, FALSE),
                     NOW()
                  )
                  ON CONFLICT (couple_room_id)
@@ -2035,10 +2605,15 @@ async function updatePeriodSettings(req, res) {
                     cycle_length = EXCLUDED.cycle_length,
                     period_duration = EXCLUDED.period_duration,
                     notes = COALESCE($5, couple_period_settings.notes),
-                    female_user_id = COALESCE(EXCLUDED.female_user_id, couple_period_settings.female_user_id),
+                    female_user_id = COALESCE(couple_period_settings.female_user_id, EXCLUDED.female_user_id),
                     share_level = COALESCE($7, couple_period_settings.share_level),
                     hidden_for_room = COALESCE($8, couple_period_settings.hidden_for_room),
-                    tracking_goal = COALESCE($9, couple_period_settings.tracking_goal),
+                    tracking_goal = CASE
+                        WHEN COALESCE($16, couple_period_settings.hormonal_contraception) = TRUE
+                             AND COALESCE($9, couple_period_settings.tracking_goal) = 'conceive'
+                            THEN 'health'
+                        ELSE COALESCE($9, couple_period_settings.tracking_goal)
+                    END,
                     tz_offset_minutes = $10,
                     share_intimacy_with_partner = CASE
                         WHEN COALESCE($7, couple_period_settings.share_level) = 'detailed'
@@ -2047,6 +2622,7 @@ async function updatePeriodSettings(req, res) {
                     END,
                     luteal_length_override = CASE WHEN $14 THEN $12 ELSE couple_period_settings.luteal_length_override END,
                     is_irregular = COALESCE($15, couple_period_settings.is_irregular),
+                    hormonal_contraception = COALESCE($16, couple_period_settings.hormonal_contraception),
                     late_snooze_until = CASE WHEN $13 THEN NULL ELSE couple_period_settings.late_snooze_until END,
                     updated_at = NOW()`,
                 [
@@ -2054,17 +2630,18 @@ async function updatePeriodSettings(req, res) {
                     effectiveStartYmd,
                     cLen,
                     pDur,
-                    notes ?? null,
+                    notes !== undefined && notes !== null ? String(notes).slice(0, 1000) : null,
                     targetFemaleId,
                     shareLevel,
                     typeof hiddenForRoom === 'boolean' ? hiddenForRoom : (shareLevel === 'private' ? true : (shareLevel ? false : null)),
                     trackingGoal,
-                    tzOffset,
+                    tzToStore,
                     shareIntimacyParam,
                     lutealOverrideVal,
                     dateActuallyChanged,
                     hasLutealField,
                     isIrregularParam,
+                    hormonalContraceptionParam,
                 ]
             );
 
@@ -2092,6 +2669,17 @@ async function updatePeriodSettings(req, res) {
                                AND log_date < $3::date
                                AND flow_level > 0`,
                             [coupleRoomId, prevStartYmd, parsedStartYmd]
+                        );
+                    }
+                    // Shifting EARLIER by 1..14 days -> clear 'new_cycle' intent on prevStartYmd so it merges cleanly instead of reverting!
+                    if (shiftDays >= -14 && shiftDays <= -1) {
+                        await client.query(
+                            `UPDATE couple_period_daily_logs
+                             SET flow_intent = NULL, updated_at = NOW()
+                             WHERE couple_room_id = $1
+                               AND log_date = $2::date
+                               AND flow_intent = 'new_cycle'`,
+                            [coupleRoomId, prevStartYmd]
                         );
                     }
                     // Also remove auto-backed log from previous start if shifted nearby (<= 14d)
@@ -2162,9 +2750,20 @@ async function updatePeriodSettings(req, res) {
 
                 await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
             }
+            return { ok: true, todayYmd, tzToStore };
         });
 
-        const ownerPayload = await buildPeriodSnapshot(pool, coupleRoomId, userId, tzOffset, todayYmd);
+        if (txResult?.errorStatus) {
+            return res.status(txResult.errorStatus).json({ error: txResult.errorMsg });
+        }
+
+        const ownerPayload = await buildPeriodSnapshot(
+            pool,
+            coupleRoomId,
+            userId,
+            txResult.tzToStore,
+            hasExplicitClockParam(req) ? txResult.todayYmd : null
+        );
 
         try {
             const io = getIO();
@@ -2215,16 +2814,20 @@ async function updatePeriodReminders(req, res) {
         const pillEnabled = Boolean(body.pillEnabled ?? body.pill_enabled);
         const rawPillTime = String(body.pillTime ?? body.pill_time ?? '21:00').trim();
         const pillTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawPillTime) ? rawPillTime : '21:00';
-        const tzOffset = parseTzOffsetMinutes(req, 420);
+        const rawDiscreet = body.discreetMode ?? body.discreet_mode ?? body.discreetNotifications ?? body.discreet_notifications;
+        const discreetParam = typeof rawDiscreet === 'boolean' ? rawDiscreet : null;
+        const tzOffset = hasExplicitTzParam(req)
+            ? parseTzOffsetMinutes(req, ownerCtx.tzOffsetMinutes)
+            : ownerCtx.tzOffsetMinutes;
 
         await pool.query(
             `INSERT INTO couple_period_settings (
                 couple_room_id, female_user_id, tz_offset_minutes,
                 reminder_enabled, reminder_days_before, reminder_ovulation,
                 reminder_late, reminder_partner_before, reminder_hour,
-                pill_reminder_enabled, pill_reminder_time, updated_at
+                pill_reminder_enabled, pill_reminder_time, discreet_notifications, updated_at
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, FALSE), NOW())
              ON CONFLICT (couple_room_id)
              DO UPDATE SET
                 tz_offset_minutes = $3,
@@ -2236,6 +2839,7 @@ async function updatePeriodReminders(req, res) {
                 reminder_hour = $9,
                 pill_reminder_enabled = $10,
                 pill_reminder_time = $11,
+                discreet_notifications = COALESCE($12, couple_period_settings.discreet_notifications),
                 updated_at = NOW()`,
             [
                 coupleRoomId,
@@ -2249,10 +2853,11 @@ async function updatePeriodReminders(req, res) {
                 hour,
                 pillEnabled,
                 pillTime,
+                discreetParam,
             ]
         );
 
-        const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, tzOffset);
+        const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, hasExplicitTzParam(req) ? tzOffset : null);
 
         try {
             const io = getIO();
@@ -2277,9 +2882,62 @@ async function updatePeriodReminders(req, res) {
 }
 
 /**
+ * PUT /api/couple/period/partner-prefs
+ * Lets partner configure discreet lock-screen care reminders independently.
+ */
+async function updatePartnerPreferences(req, res) {
+    try {
+        const pool = getPool();
+        const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
+        const userId = req.dbUser?.id || req.user?.id;
+        if (!coupleRoomId) {
+            return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
+        }
+
+        await ensurePeriodTables(pool);
+        const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, userId);
+        if ((ownerCtx.femaleUserId && ownerCtx.isOwner) || (!ownerCtx.femaleUserId && ownerCtx.userGender === 'female')) {
+            return res.status(403).json({ error: 'Tùy chọn này dành cho người đồng hành chăm sóc' });
+        }
+        const raw =
+            req.body?.partnerDiscreetMode ??
+            req.body?.partner_discreet_mode ??
+            req.body?.partnerDiscreetNotifications ??
+            req.body?.partner_discreet_notifications ??
+            false;
+        const partnerDiscreetMode = Boolean(raw);
+
+        await pool.query(
+            `INSERT INTO couple_period_settings (
+                couple_room_id, partner_discreet_notifications, updated_at
+             )
+             VALUES ($1, $2, NOW())
+             ON CONFLICT (couple_room_id)
+             DO UPDATE SET
+                partner_discreet_notifications = $2,
+                updated_at = NOW()`,
+            [coupleRoomId, partnerDiscreetMode]
+        );
+
+        const tzOffset = hasExplicitTzParam(req)
+            ? parseTzOffsetMinutes(req, ownerCtx.tzOffsetMinutes)
+            : null;
+        const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, tzOffset);
+        return res.json({
+            success: true,
+            partnerDiscreetMode,
+            period: snapshot,
+        });
+    } catch (err) {
+        logger.error('Error in updatePartnerPreferences:', err);
+        return res.status(500).json({ error: 'Không lưu được tùy chọn nhắc chăm sóc' });
+    }
+}
+
+/**
  * PUT /api/couple/period/reminders/ack
- * Records the furthest offline local notification timestamp scheduled on female device.
- * Cron server ONLY sends fallback push to female when validUntil IS NULL or NOW() > validUntil.
+ * Records the furthest offline local notification timestamp scheduled on female OR partner device.
+ * Cron server ONLY sends fallback push when validUntil IS NULL or NOW() > validUntil.
  */
 async function ackLocalReminders(req, res) {
     try {
@@ -2292,9 +2950,6 @@ async function ackLocalReminders(req, res) {
 
         await ensurePeriodTables(pool);
         const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, userId);
-        if (!ownerCtx.isOwner) {
-            return res.json({ success: true, ignored: true });
-        }
 
         const rawValidUntil = req.body?.validUntil ?? req.body?.valid_until ?? null;
         let validUntilIso = null;
@@ -2306,14 +2961,33 @@ async function ackLocalReminders(req, res) {
             validUntilIso = parsed.toISOString();
         }
 
+        if (ownerCtx.isOwner) {
+            await pool.query(
+                `INSERT INTO couple_period_settings (
+                    couple_room_id, female_user_id, local_reminders_valid_until, updated_at
+                 )
+                 VALUES ($1, $2, $3::timestamptz, NOW())
+                 ON CONFLICT (couple_room_id)
+                 DO UPDATE SET
+                    local_reminders_valid_until = $3::timestamptz,
+                    updated_at = NOW()`,
+                [coupleRoomId, ownerCtx.femaleUserId || userId, validUntilIso]
+            );
+            return res.json({ success: true, role: 'female', validUntil: validUntilIso });
+        }
+
         await pool.query(
-            `UPDATE couple_period_settings
-             SET local_reminders_valid_until = $2::timestamptz, updated_at = NOW()
-             WHERE couple_room_id = $1`,
+            `INSERT INTO couple_period_settings (
+                couple_room_id, partner_local_reminders_valid_until, updated_at
+             )
+             VALUES ($1, $2::timestamptz, NOW())
+             ON CONFLICT (couple_room_id)
+             DO UPDATE SET
+                partner_local_reminders_valid_until = $2::timestamptz,
+                updated_at = NOW()`,
             [coupleRoomId, validUntilIso]
         );
-
-        return res.json({ success: true, validUntil: validUntilIso });
+        return res.json({ success: true, role: 'partner', validUntil: validUntilIso });
     } catch (err) {
         logger.error('Error in ackLocalReminders:', err);
         return res.status(500).json({ error: 'Không cập nhật được trạng thái lịch nhắc' });
@@ -2385,26 +3059,63 @@ async function sendPeriodSOS(req, res) {
             return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
         }
 
-        const { note = 'Em đau bụng và mệt quá, cần được ôm...', symptom = 'cramps' } = req.body;
+        await ensurePeriodTables(pool);
+        const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, senderId);
+        if ((ownerCtx.femaleUserId && !ownerCtx.isOwner) || (!ownerCtx.femaleUserId && ownerCtx.userGender === 'male')) {
+            return res.status(403).json({ error: 'Chỉ chủ chu kỳ mới có thể gửi tín hiệu SOS chăm sóc' });
+        }
+        const { note = 'Mình đang hơi mệt và đau bụng, cần được ôm vỗ về một chút...', symptom = 'cramps' } = req.body || {};
+        const cleanNote = String(note).trim().slice(0, 400) || 'Mình đang hơi mệt và cần được dỗ dành một chút...';
+        const cleanSymptom = String(symptom).trim().slice(0, 60) || 'cramps';
 
-        const partnerRes = await pool.query(
-            `SELECT u.id, u.display_name, u.fcm_token
-             FROM users u
-             JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
-             WHERE cr.id = $1 AND u.id != $2`,
-            [coupleRoomId, senderId]
-        );
+        const [partnerRes, senderRes, settingsRes] = await Promise.all([
+            pool.query(
+                `SELECT u.id, u.display_name, u.fcm_token
+                 FROM users u
+                 JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+                 WHERE cr.id = $1 AND u.id != $2`,
+                [coupleRoomId, senderId]
+            ),
+            pool.query(`SELECT display_name FROM users WHERE id = $1`, [senderId]),
+            pool.query(
+                `SELECT partner_discreet_notifications FROM couple_period_settings WHERE couple_room_id = $1`,
+                [coupleRoomId]
+            ),
+        ]);
 
         const partner = partnerRes.rows[0];
-        const senderRes = await pool.query(`SELECT display_name FROM users WHERE id = $1`, [senderId]);
-        const senderName = senderRes.rows[0]?.display_name || 'Bé cưng';
+        const senderName = senderRes.rows[0]?.display_name || 'Người thương';
+        const partnerDiscreet = Boolean(settingsRes.rows[0]?.partner_discreet_notifications);
+
+        let insertedId = null;
+        let createdIso = new Date().toISOString();
+        try {
+            const insertRes = await pool.query(
+                `INSERT INTO couple_period_care_events (
+                    couple_room_id, sender_user_id, event_type, symptom, message
+                 )
+                 VALUES ($1, $2, 'sos', $3, $4)
+                 RETURNING id, created_at`,
+                [coupleRoomId, senderId, cleanSymptom, cleanNote]
+            );
+            insertedId = insertRes.rows[0]?.id ? String(insertRes.rows[0].id) : null;
+            if (insertRes.rows[0]?.created_at) {
+                createdIso = new Date(insertRes.rows[0].created_at).toISOString();
+            }
+        } catch (dbErr) {
+            logger.warn('Persist period SOS failed (continuing realtime):', dbErr.message);
+        }
 
         const sosPayload = {
+            id: insertedId,
+            eventType: 'sos',
             senderId,
             senderName,
-            symptom,
-            note,
-            sentAt: new Date().toISOString(),
+            symptom: cleanSymptom,
+            note: cleanNote,
+            message: cleanNote,
+            sentAt: createdIso,
+            createdAt: createdIso,
         };
 
         try {
@@ -2420,11 +3131,16 @@ async function sendPeriodSOS(req, res) {
             try {
                 await sendPushNotification({
                     token: partner.fcm_token,
-                    title: `🍓 ${senderName} cần bạn dỗ dành nè!`,
-                    body: note,
+                    title: partnerDiscreet
+                        ? 'LOVE+ · Lời nhắn nhẹ nhàng'
+                        : `${senderName} cần bạn dỗ dành nè!`,
+                    body: partnerDiscreet
+                        ? 'Người thương vừa gửi một tín hiệu nhỏ, mở LOVE+ để xem nhé'
+                        : cleanNote,
                     data: {
                         type: 'PERIOD_SOS',
-                        symptom: String(symptom),
+                        sosId: insertedId || '',
+                        symptom: cleanSymptom,
                         senderName: String(senderName),
                     },
                 });
@@ -2433,10 +3149,66 @@ async function sendPeriodSOS(req, res) {
             }
         }
 
-        return res.json({ success: true, message: 'Đã gửi tín hiệu tới người ấy 💕' });
+        return res.json({
+            success: true,
+            message: 'Đã gửi tín hiệu tới người ấy',
+            sos: sosPayload,
+        });
     } catch (err) {
         logger.error('Error in sendPeriodSOS:', err);
         return res.status(500).json({ error: 'Không gửi được tín hiệu SOS' });
+    }
+}
+
+/**
+ * POST /api/couple/period/sos/:id/ack
+ * Marks an active SOS signal as acknowledged/seen by the partner.
+ */
+async function ackPeriodSOS(req, res) {
+    try {
+        const pool = getPool();
+        const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
+        const userId = req.dbUser?.id || req.user?.id;
+        const sosId = String(req.params?.id || '').trim();
+        if (!coupleRoomId) {
+            return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
+        }
+        if (!UUID_RE.test(sosId)) {
+            return res.status(400).json({ error: 'Mã tín hiệu SOS không hợp lệ' });
+        }
+
+        await ensurePeriodTables(pool);
+        const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, userId);
+        if ((ownerCtx.femaleUserId && ownerCtx.isOwner) || (!ownerCtx.femaleUserId && ownerCtx.userGender === 'female')) {
+            return res.status(403).json({ error: 'Chỉ người đồng hành mới xác nhận tín hiệu SOS' });
+        }
+        const ackRes = await pool.query(
+            `UPDATE couple_period_care_events
+             SET acknowledged_at = COALESCE(acknowledged_at, NOW())
+             WHERE id = $1 AND couple_room_id = $2 AND event_type = 'sos'
+             RETURNING id`,
+            [sosId, coupleRoomId]
+        );
+        if ((ackRes.rowCount ?? ackRes.rows?.length ?? 0) === 0) {
+            return res.status(404).json({ error: 'Không tìm thấy tín hiệu SOS thuộc phòng đôi của bạn' });
+        }
+
+        try {
+            const io = getIO();
+            if (io) {
+                io.to(`room:${coupleRoomId}`).emit('period:sos_acked', {
+                    sosId,
+                    acknowledgedBy: userId,
+                });
+            }
+        } catch (wsErr) {
+            logger.warn('Socket emit failed for period:sos_acked:', wsErr);
+        }
+
+        return res.json({ success: true, sosId });
+    } catch (err) {
+        logger.error('Error in ackPeriodSOS:', err);
+        return res.status(500).json({ error: 'Không thể cập nhật trạng thái tín hiệu' });
     }
 }
 
@@ -2453,40 +3225,114 @@ async function sendPeriodCare(req, res) {
             return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
         }
 
+        await ensurePeriodTables(pool);
+        const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, senderId);
+        if ((ownerCtx.femaleUserId && ownerCtx.isOwner) || (!ownerCtx.femaleUserId && ownerCtx.userGender === 'female')) {
+            return res.status(403).json({ error: 'Tín hiệu chăm sóc này dành cho người đồng hành gửi tới bạn nữ' });
+        }
         const {
-            message = 'Anh đang chuẩn bị trà gừng ấm và ôm em thật chặt đây 💕',
+            message = 'Đang chuẩn bị trà gừng ấm và qua ôm bạn thật chặt đây',
             actionType = 'care',
             emoji = '🧋',
+            replyToSosId = null,
+            reply_to_sos_id = null,
         } = req.body || {};
 
-        const cleanMsg = String(message).trim().slice(0, 300) || 'Anh đang chăm sóc cho em đây 💕';
-        const cleanEmoji = String(emoji).trim().slice(0, 12) || '🧋';
+        const cleanMsg = String(message).trim().slice(0, 300) || 'Đang quan tâm và chăm sóc bạn đây';
+        const cleanEmoji = String(emoji).trim().slice(0, 12) || '💕';
+        const cleanActionType = String(actionType).trim().slice(0, 32) || 'care';
+        const rawSosId = String(replyToSosId ?? reply_to_sos_id ?? '').trim();
+        let validSosId = null;
+        if (rawSosId.length > 0) {
+            if (!UUID_RE.test(rawSosId)) {
+                return res.status(400).json({ error: 'Mã tín hiệu phản hồi không hợp lệ' });
+            }
+            const sosCheck = await pool.query(
+                `SELECT id, couple_room_id, event_type FROM couple_period_care_events WHERE id = $1`,
+                [rawSosId]
+            );
+            const targetRow = sosCheck.rows[0];
+            if (!targetRow || String(targetRow.couple_room_id) !== String(coupleRoomId) || targetRow.event_type !== 'sos') {
+                return res.status(404).json({ error: 'Không tìm thấy tín hiệu SOS thuộc phòng đôi của bạn' });
+            }
+            validSosId = rawSosId;
+        }
 
-        const partnerRes = await pool.query(
-            `SELECT u.id, u.display_name, u.fcm_token
-             FROM users u
-             JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
-             WHERE cr.id = $1 AND u.id != $2`,
-            [coupleRoomId, senderId]
-        );
+        const [partnerRes, senderRes, settingsRes] = await Promise.all([
+            pool.query(
+                `SELECT u.id, u.display_name, u.fcm_token
+                 FROM users u
+                 JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+                 WHERE cr.id = $1 AND u.id != $2`,
+                [coupleRoomId, senderId]
+            ),
+            pool.query(`SELECT display_name FROM users WHERE id = $1`, [senderId]),
+            pool.query(
+                `SELECT discreet_notifications FROM couple_period_settings WHERE couple_room_id = $1`,
+                [coupleRoomId]
+            ),
+        ]);
         const partner = partnerRes.rows[0];
+        const senderName = senderRes.rows[0]?.display_name || 'Người thương';
+        const femaleDiscreet = Boolean(settingsRes.rows[0]?.discreet_notifications);
 
-        const senderRes = await pool.query(`SELECT display_name FROM users WHERE id = $1`, [senderId]);
-        const senderName = senderRes.rows[0]?.display_name || 'Người ấy';
+        let insertedId = null;
+        let createdIso = new Date().toISOString();
+        try {
+            const insertRes = await pool.query(
+                `INSERT INTO couple_period_care_events (
+                    couple_room_id, sender_user_id, event_type, action_type, message, parent_event_id
+                 )
+                 VALUES ($1, $2, 'care', $3, $4, $5)
+                 RETURNING id, created_at`,
+                [coupleRoomId, senderId, cleanActionType, cleanMsg, validSosId]
+            );
+            insertedId = insertRes.rows[0]?.id ? String(insertRes.rows[0].id) : null;
+            if (insertRes.rows[0]?.created_at) {
+                createdIso = new Date(insertRes.rows[0].created_at).toISOString();
+            }
+
+            // Sending a care response resolves any pending SOS up to this care event's timestamp for this room.
+            if (validSosId) {
+                await pool.query(
+                    `UPDATE couple_period_care_events
+                     SET acknowledged_at = COALESCE(acknowledged_at, NOW())
+                     WHERE couple_room_id = $1 AND event_type = 'sos'
+                       AND (id = $2 OR (acknowledged_at IS NULL AND created_at >= NOW() - INTERVAL '24 hours' AND created_at <= $3::timestamptz))`,
+                    [coupleRoomId, validSosId, createdIso]
+                );
+            } else {
+                await pool.query(
+                    `UPDATE couple_period_care_events
+                     SET acknowledged_at = COALESCE(acknowledged_at, NOW())
+                     WHERE couple_room_id = $1 AND event_type = 'sos'
+                       AND acknowledged_at IS NULL AND created_at >= NOW() - INTERVAL '24 hours' AND created_at <= $2::timestamptz`,
+                    [coupleRoomId, createdIso]
+                );
+            }
+        } catch (dbErr) {
+            logger.warn('Persist period care failed (continuing realtime):', dbErr.message);
+        }
 
         const carePayload = {
+            id: insertedId,
+            eventType: 'care',
             senderId,
             senderName,
-            actionType: String(actionType),
+            actionType: cleanActionType,
             emoji: cleanEmoji,
             message: cleanMsg,
-            sentAt: new Date().toISOString(),
+            parentEventId: validSosId,
+            thankedByGirl: false,
+            thankedAt: null,
+            sentAt: createdIso,
+            createdAt: createdIso,
         };
 
         try {
             const io = getIO();
-            if (io && partner?.id) {
-                io.to(`user:${partner.id}`).emit('period:care', carePayload);
+            if (io) {
+                io.to(`room:${coupleRoomId}`).emit('period:care', carePayload);
             }
         } catch (wsErr) {
             logger.warn('Socket emit failed for period:care:', wsErr);
@@ -2498,11 +3344,16 @@ async function sendPeriodCare(req, res) {
             try {
                 pushSent = await sendPushNotification({
                     token: partner.fcm_token,
-                    title: `${cleanEmoji} ${senderName} gửi lời yêu thương cho em!`,
-                    body: cleanMsg,
+                    title: femaleDiscreet
+                        ? 'LOVE+ · Có lời nhắn dành cho bạn'
+                        : `${senderName} gửi lời quan tâm tới bạn`,
+                    body: femaleDiscreet
+                        ? `${senderName} vừa gửi một lời nhắn ấm áp trên LOVE+`
+                        : cleanMsg,
                     data: {
                         type: 'PERIOD_CARE',
-                        actionType: String(actionType),
+                        careId: insertedId || '',
+                        actionType: cleanActionType,
                         emoji: cleanEmoji,
                         senderName: String(senderName),
                     },
@@ -2515,12 +3366,123 @@ async function sendPeriodCare(req, res) {
         return res.json({
             success: true,
             pushSent,
-            message: 'Đã gửi sự quan tâm tới người ấy 💕',
+            message: 'Đã gửi sự quan tâm tới người ấy',
             care: carePayload,
         });
     } catch (err) {
         logger.error('Error in sendPeriodCare:', err);
         return res.status(500).json({ error: 'Không gửi được lời quan tâm' });
+    }
+}
+
+/**
+ * POST /api/couple/period/care/thanks
+ * Lets the cycle owner send a 1-tap heart/thanks back to close the daily care loop.
+ */
+async function sendPeriodCareThanks(req, res) {
+    try {
+        const pool = getPool();
+        const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
+        const senderId = req.dbUser?.id || req.user?.id;
+        if (!coupleRoomId) {
+            return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
+        }
+
+        await ensurePeriodTables(pool);
+        const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, senderId);
+        if ((ownerCtx.femaleUserId && !ownerCtx.isOwner) || (!ownerCtx.femaleUserId && ownerCtx.userGender === 'male')) {
+            return res.status(403).json({ error: 'Chỉ chủ chu kỳ mới có thể thả tim cảm ơn lời chăm sóc' });
+        }
+        const rawCareId = String(req.body?.careEventId ?? req.body?.care_event_id ?? '').trim();
+        let validCareId = null;
+        if (rawCareId.length > 0) {
+            if (!UUID_RE.test(rawCareId)) {
+                return res.status(400).json({ error: 'Mã lời chăm sóc không hợp lệ' });
+            }
+            const careCheck = await pool.query(
+                `SELECT id, couple_room_id, event_type FROM couple_period_care_events WHERE id = $1`,
+                [rawCareId]
+            );
+            const targetRow = careCheck.rows[0];
+            if (!targetRow || String(targetRow.couple_room_id) !== String(coupleRoomId) || targetRow.event_type !== 'care') {
+                return res.status(404).json({ error: 'Không tìm thấy lời chăm sóc thuộc phòng đôi của bạn' });
+            }
+            validCareId = rawCareId;
+        }
+        const cleanMsg =
+            String(req.body?.message ?? '').trim().slice(0, 200) ||
+            'Cảm ơn người thương thật nhiều vì đã luôn quan tâm!';
+
+        const [partnerRes, senderRes, settingsRes] = await Promise.all([
+            pool.query(
+                `SELECT u.id, u.display_name, u.fcm_token
+                 FROM users u
+                 JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
+                 WHERE cr.id = $1 AND u.id != $2`,
+                [coupleRoomId, senderId]
+            ),
+            pool.query(`SELECT display_name FROM users WHERE id = $1`, [senderId]),
+            pool.query(
+                `SELECT partner_discreet_notifications FROM couple_period_settings WHERE couple_room_id = $1`,
+                [coupleRoomId]
+            ),
+        ]);
+
+        const partner = partnerRes.rows[0];
+        const senderName = senderRes.rows[0]?.display_name || 'Người thương';
+        const partnerDiscreet = Boolean(settingsRes.rows[0]?.partner_discreet_notifications);
+
+        const insertRes = await pool.query(
+            `INSERT INTO couple_period_care_events (
+                couple_room_id, sender_user_id, event_type, action_type, message, parent_event_id
+             )
+             VALUES ($1, $2, 'thanks', 'thanks', $3, $4)
+             RETURNING id, created_at`,
+            [coupleRoomId, senderId, cleanMsg, validCareId]
+        );
+        const thanksId = insertRes.rows[0]?.id ? String(insertRes.rows[0].id) : null;
+        const createdIso = insertRes.rows[0]?.created_at
+            ? new Date(insertRes.rows[0].created_at).toISOString()
+            : new Date().toISOString();
+
+        const thanksPayload = {
+            id: thanksId,
+            eventType: 'thanks',
+            senderId,
+            senderName,
+            parentEventId: validCareId,
+            message: cleanMsg,
+            createdAt: createdIso,
+        };
+
+        try {
+            const io = getIO();
+            if (io) {
+                io.to(`room:${coupleRoomId}`).emit('period:care_thanks', thanksPayload);
+            }
+        } catch (wsErr) {
+            logger.warn('Socket emit failed for period:care_thanks:', wsErr);
+        }
+
+        if (partner && partner.fcm_token && !isUserOnline(partner.id)) {
+            await sendPushNotification({
+                token: partner.fcm_token,
+                title: partnerDiscreet ? 'LOVE+ · Phản hồi nhỏ' : `${senderName} đã thả tim cảm ơn bạn`,
+                body: partnerDiscreet
+                    ? 'Người thương vừa gửi một phản hồi ấm áp cho bạn'
+                    : cleanMsg,
+                data: {
+                    type: 'PERIOD_CARE',
+                    actionType: 'thanks',
+                    senderName: String(senderName),
+                },
+            }).catch(() => {});
+        }
+
+        return res.json({ success: true, thanks: thanksPayload });
+    } catch (err) {
+        logger.error('Error in sendPeriodCareThanks:', err);
+        return res.status(500).json({ error: 'Không gửi được lời cảm ơn' });
     }
 }
 
@@ -2538,42 +3500,80 @@ async function setPeriodRole(req, res) {
         if (!coupleRoomId) {
             return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
         }
-
-        const existingRes = await pool.query(
-            `SELECT female_user_id, last_period_date::text as last_period_date
-             FROM couple_period_settings WHERE couple_room_id = $1`,
-            [coupleRoomId]
-        );
-        const existing = existingRes.rows[0];
-        if (existing?.female_user_id && existing.last_period_date && existing.female_user_id !== userId) {
-            return res.status(403).json({
-                error: 'Chu kỳ của phòng đôi đã được thiết lập bởi bạn nữ. Chỉ bạn nữ mới có quyền thay đổi vai trò.',
-            });
+        if (role !== 'female' && role !== 'male') {
+            return res.status(400).json({ error: 'Vai trò không hợp lệ (chỉ chấp nhận female hoặc male)' });
         }
 
-        let femaleUserId = null;
-        if (role === 'female') {
-            femaleUserId = userId;
-        } else if (role === 'male') {
-            const roomRes = await pool.query(
-                `SELECT user_a_id, user_b_id FROM couple_rooms WHERE id = $1`,
-                [coupleRoomId]
+        await ensurePeriodTables(pool);
+
+        const txOut = await withPeriodTx(pool, coupleRoomId, async (client) => {
+            const [existingRes, hasDataRes] = await Promise.all([
+                client.query(
+                    `SELECT female_user_id, last_period_date::text as last_period_date
+                     FROM couple_period_settings WHERE couple_room_id = $1`,
+                    [coupleRoomId]
+                ),
+                client.query(
+                    `SELECT
+                        EXISTS (SELECT 1 FROM couple_period_daily_logs WHERE couple_room_id = $1) AS has_logs,
+                        EXISTS (SELECT 1 FROM couple_period_cycles WHERE couple_room_id = $1) AS has_cycles`,
+                    [coupleRoomId]
+                ),
+            ]);
+            const existing = existingRes.rows[0];
+            const hasRecords = Boolean(
+                existing?.last_period_date ||
+                hasDataRes.rows[0]?.has_logs ||
+                hasDataRes.rows[0]?.has_cycles
             );
-            if (roomRes.rows.length) {
-                const r = roomRes.rows[0];
-                femaleUserId = (r.user_a_id === userId) ? r.user_b_id : r.user_a_id;
+
+            // Strictly block partner takeover whenever female_user_id belongs to the other user (even if last_period_date is NULL!),
+            // and block reassigning ownership once cycle/log records exist.
+            if (existing?.female_user_id && existing.female_user_id !== userId) {
+                return {
+                    errorStatus: 403,
+                    errorMsg: 'Chu kỳ của phòng đôi đã thuộc về người thương của bạn. Bạn không thể chiếm quyền chủ chu kỳ.',
+                };
             }
+            if (role === 'male' && existing?.female_user_id === userId && hasRecords) {
+                return {
+                    errorStatus: 403,
+                    errorMsg: 'Phòng đôi đã có dữ liệu chu kỳ của bạn. Hãy dùng chế độ Xem thử giao diện người thương thay vì chuyển quyền.',
+                };
+            }
+
+            let femaleUserId = null;
+            if (role === 'female') {
+                femaleUserId = userId;
+            } else if (role === 'male') {
+                const roomRes = await client.query(
+                    `SELECT user_a_id, user_b_id FROM couple_rooms WHERE id = $1`,
+                    [coupleRoomId]
+                );
+                if (roomRes.rows.length) {
+                    const r = roomRes.rows[0];
+                    femaleUserId = (r.user_a_id === userId) ? r.user_b_id : r.user_a_id;
+                }
+            }
+
+            if (femaleUserId) {
+                await client.query(
+                    `INSERT INTO couple_period_settings (couple_room_id, female_user_id, updated_at)
+                     VALUES ($1, $2, NOW())
+                     ON CONFLICT (couple_room_id)
+                     DO UPDATE SET female_user_id = $2, updated_at = NOW()`,
+                    [coupleRoomId, femaleUserId]
+                );
+            }
+            return { femaleUserId };
+        });
+
+        if (txOut?.errorStatus) {
+            return res.status(txOut.errorStatus).json({ error: txOut.errorMsg });
         }
 
+        const femaleUserId = txOut.femaleUserId;
         if (femaleUserId) {
-            await pool.query(
-                `INSERT INTO couple_period_settings (couple_room_id, female_user_id, updated_at)
-                 VALUES ($1, $2, NOW())
-                 ON CONFLICT (couple_room_id)
-                 DO UPDATE SET female_user_id = $2, updated_at = NOW()`,
-                [coupleRoomId, femaleUserId]
-            );
-
             try {
                 const io = getIO();
                 if (io) {
@@ -2612,9 +3612,13 @@ async function getDailyLogs(req, res) {
         if (!ownerCtx.isOwner && (ownerCtx.shareLevel === 'private' || ownerCtx.hiddenForRoom)) {
             return res.json({ success: true, hidden: true, logs: [] });
         }
+        // In gentle share mode, never expose raw symptoms, moods, pain levels, or flow logs to partner.
+        if (!ownerCtx.isOwner && ownerCtx.shareLevel === 'gentle') {
+            return res.json({ success: true, logs: [] });
+        }
 
         const { month, startDate, endDate } = req.query;
-        const { todayYmd } = resolveTodayYmd(req, 420);
+        const { todayYmd } = resolveTodayYmd(req, ownerCtx.tzOffsetMinutes);
         let query = `
             SELECT id, log_date::text as log_date, flow_level, flow_intent, flow_source,
                    pain_level, moods, symptoms,
@@ -2627,11 +3631,20 @@ async function getDailyLogs(req, res) {
         `;
         const params = [coupleRoomId];
 
-        if (month && /^\d{4}-\d{2}$/.test(month)) {
-            params.push(`${month}-01`);
+        if (month !== undefined && month !== null && String(month).trim() !== '') {
+            const mStr = String(month).trim();
+            if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mStr)) {
+                return res.status(400).json({ error: 'Tháng tra cứu không hợp lệ (định dạng YYYY-MM)' });
+            }
+            params.push(`${mStr}-01`);
             query += ` AND log_date >= $2 AND log_date < ($2::date + INTERVAL '1 month')`;
-        } else if (startDate && endDate) {
-            params.push(normalizeYMD(startDate), normalizeYMD(endDate));
+        } else if (startDate !== undefined || endDate !== undefined) {
+            const cleanStart = normalizeYMD(startDate);
+            const cleanEnd = normalizeYMD(endDate);
+            if (!cleanStart || !cleanEnd) {
+                return res.status(400).json({ error: 'Khoảng ngày tra cứu không hợp lệ' });
+            }
+            params.push(cleanStart, cleanEnd);
             query += ` AND log_date >= $2 AND log_date <= $3`;
         } else {
             params.push(todayYmd);
@@ -2659,19 +3672,18 @@ async function getDailyLogs(req, res) {
                 supplements: parseJsonArraySafe(r.supplements),
                 lifestyle,
             };
-            if (!ownerCtx.isOwner && ownerCtx.shareLevel === 'gentle') {
+            if (!ownerCtx.isOwner && ownerCtx.shareLevel === 'detailed') {
+                const activity = ownerCtx.shareIntimacyWithPartner ? resolveIntimacyActivity(base) : null;
                 return {
                     ...base,
                     flow_intent: null,
                     flow_source: 'user',
+                    flow_color: null,
                     cervical_mucus: null,
                     temperature: null,
                     lh_test: null,
-                    intimacy: null,
-                    intimacy_details: {},
                     contraceptive: null,
                     pill_status: null,
-                    flow_color: null,
                     discharge_details: {},
                     hcg_test: null,
                     digestion: [],
@@ -2679,18 +3691,6 @@ async function getDailyLogs(req, res) {
                     lifestyle: {},
                     spotting: false,
                     pain_meds: false,
-                    notes: '',
-                };
-            }
-            if (!ownerCtx.isOwner && ownerCtx.shareLevel === 'detailed') {
-                const activity = ownerCtx.shareIntimacyWithPartner ? resolveIntimacyActivity(base) : null;
-                return {
-                    ...base,
-                    flow_color: null,
-                    cervical_mucus: null,
-                    discharge_details: {},
-                    hcg_test: null,
-                    pill_status: null,
                     notes: '',
                     intimacy: activity,
                     intimacy_details: activity ? { activity } : {},
@@ -2775,9 +3775,14 @@ async function upsertDailyLog(req, res) {
         const flowLevel = rawFlowLevel ?? flow_level ?? 0;
         const painLevel = rawPainLevel ?? pain_level ?? 0;
         let cervicalMucus = rawCervicalMucus ?? cervical_mucus ?? null;
-        const lhTest = rawLhTest ?? lh_test ?? null;
-        const supplements = parseJsonArraySafe(rawSupplements);
-        const digestion = parseJsonArraySafe(rawDigestion);
+        if (cervicalMucus !== null && cervicalMucus !== undefined) {
+            cervicalMucus = String(cervicalMucus).trim().slice(0, 50) || null;
+        }
+        const allowedLh = ['negative', 'positive', 'peak'];
+        const lhCandidate = String(rawLhTest ?? lh_test ?? '').trim();
+        const lhTest = allowedLh.includes(lhCandidate) ? lhCandidate : null;
+        const supplements = parseJsonArraySafe(rawSupplements).slice(0, 24);
+        const digestion = parseJsonArraySafe(rawDigestion).slice(0, 24);
         const isPainMeds = Boolean(rawPainMeds ?? pain_meds) || supplements.includes('Giảm đau');
         const isSpotting = Boolean(rawSpotting ?? spotting);
 
@@ -2870,9 +3875,12 @@ async function upsertDailyLog(req, res) {
             lifestyle.triggers = incomingLifestyle.triggers.map(t => String(t).trim()).filter(Boolean).slice(0, 8);
         }
 
-        const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
+        const { todayYmd, tzOffset } = resolveTodayYmd(req, ownerCtx.tzOffsetMinutes);
+        const cleanNotes = String(notes ?? '').slice(0, 1000);
+        const safeMoods = Array.isArray(moods) ? moods.map(m => String(m).trim()).filter(Boolean).slice(0, 24) : [];
+        const safeSymptoms = Array.isArray(symptoms) ? symptoms.map(s => String(s).trim()).filter(Boolean).slice(0, 24) : [];
 
-        const { savedLog, pendingForDate, autoNewCycle, rebuilt } = await withPeriodTx(pool, coupleRoomId, async (client) => {
+        const txLogResult = await withPeriodTx(pool, coupleRoomId, async (client) => {
             const existingRowRes = await client.query(
                 `SELECT flow_level, flow_intent FROM couple_period_daily_logs
                  WHERE couple_room_id = $1 AND log_date = $2`,
@@ -2885,6 +3893,24 @@ async function upsertDailyLog(req, res) {
             let nextFlowIntent = null;
             if (flow > 0) {
                 nextFlowIntent = requestedFlowIntent ?? prevIntent;
+                if (nextFlowIntent === 'new_cycle') {
+                    const nearCycleRes = await client.query(
+                        `SELECT start_date::text as start_date FROM couple_period_cycles
+                         WHERE couple_room_id = $1 AND start_date <> $2::date
+                           AND ABS($2::date - start_date) < $3
+                         LIMIT 1`,
+                        [coupleRoomId, parsedDate, PERIOD_THRESHOLDS.STORE_MIN_CYCLE]
+                    );
+                    if (nearCycleRes.rows.length > 0 && requestedFlowIntent === 'new_cycle') {
+                        return {
+                            errorStatus: 400,
+                            errorMsg: `Hai chu kỳ liên tiếp phải cách nhau ít nhất ${PERIOD_THRESHOLDS.STORE_MIN_CYCLE} ngày`,
+                        };
+                    }
+                    if (nearCycleRes.rows.length > 0) {
+                        nextFlowIntent = null;
+                    }
+                }
             }
 
             const result = await client.query(
@@ -2928,8 +3954,8 @@ async function upsertDailyLog(req, res) {
                     flow,
                     nextFlowIntent,
                     pain,
-                    JSON.stringify(Array.isArray(moods) ? moods : []),
-                    JSON.stringify(Array.isArray(symptoms) ? symptoms : []),
+                    JSON.stringify(safeMoods),
+                    JSON.stringify(safeSymptoms),
                     cervicalMucus || null,
                     temp,
                     lhTest || null,
@@ -2945,7 +3971,7 @@ async function upsertDailyLog(req, res) {
                     JSON.stringify(digestion),
                     JSON.stringify(supplements),
                     JSON.stringify(lifestyle),
-                    notes || '',
+                    cleanNotes,
                     userId,
                 ]
             );
@@ -2970,6 +3996,14 @@ async function upsertDailyLog(req, res) {
                     [coupleRoomId]
                 );
             }
+            if (flow === 0 && prevFlow > 0) {
+                await client.query(
+                    `UPDATE couple_period_cycles
+                     SET end_source = 'open', end_date = NULL, updated_at = NOW()
+                     WHERE couple_room_id = $1 AND end_source = 'manual' AND end_date = $2::date`,
+                    [coupleRoomId, parsedDate]
+                );
+            }
             if (flow !== prevFlow || nextFlowIntent !== prevIntent) {
                 rebuiltResult = await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
             }
@@ -2985,19 +4019,21 @@ async function upsertDailyLog(req, res) {
             return { savedLog: logObj, pendingForDate: pending, autoNewCycle, rebuilt: rebuiltResult };
         });
 
-        // Privacy-safe socket emit: full log goes ONLY to female owner; partner receives sync ping
+        if (txLogResult?.errorStatus) {
+            return res.status(txLogResult.errorStatus).json({ error: txLogResult.errorMsg });
+        }
+        const { savedLog, pendingForDate, autoNewCycle, rebuilt } = txLogResult;
+
+        // Privacy-safe socket emit: full log goes ONLY to female owner; partner receives neutral sync ping (never in private mode!)
         try {
             const io = getIO();
             if (io) {
                 io.to(`user:${userId}`).emit('period:log_updated', savedLog);
-                io.to(`room:${coupleRoomId}`).except(`user:${userId}`).emit('period:cycles_updated', {
-                    action: 'log_sync',
-                    date: parsedDate,
-                });
             }
         } catch (wsErr) {
             logger.warn('Socket broadcast failed for period:log_updated:', wsErr);
         }
+        emitPartnerPeriodSync(coupleRoomId, userId, ownerCtx);
 
         const responseBody = {
             success: true,
@@ -3087,12 +4123,12 @@ async function resolvePendingFlow(req, res) {
             return res.status(txOut.errorStatus).json({ error: txOut.errorMsg });
         }
 
-        const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, tzOffset, todayYmd);
+        const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, hasExplicitTzParam(req) ? tzOffset : null, hasExplicitClockParam(req) ? todayYmd : null);
 
         try {
             const io = getIO();
             if (io) {
-                io.to(`room:${coupleRoomId}`).emit('period:cycles_updated', {
+                io.to(`user:${userId}`).emit('period:cycles_updated', {
                     action: 'flow_resolved',
                     date: dateStr,
                     intent,
@@ -3101,6 +4137,7 @@ async function resolvePendingFlow(req, res) {
         } catch (err) {
             logger.warn('[Period] Socket emit skipped:', err.message);
         }
+        emitPartnerPeriodSync(coupleRoomId, userId, ownerCtx);
 
         return res.json({ success: true, period: snapshot });
     } catch (err) {
@@ -3132,10 +4169,16 @@ async function deleteDailyLog(req, res) {
             return res.status(400).json({ error: 'Ngày không hợp lệ' });
         }
 
-        const { todayYmd } = resolveTodayYmd(req, 420);
+        const { todayYmd } = resolveTodayYmd(req, ownerCtx.tzOffsetMinutes);
         await withPeriodTx(pool, coupleRoomId, async (client) => {
             await client.query(
                 `DELETE FROM couple_period_daily_logs WHERE couple_room_id = $1 AND log_date = $2`,
+                [coupleRoomId, parsedDate]
+            );
+            await client.query(
+                `UPDATE couple_period_cycles
+                 SET end_source = 'open', end_date = NULL, updated_at = NOW()
+                 WHERE couple_room_id = $1 AND end_source = 'manual' AND end_date = $2::date`,
                 [coupleRoomId, parsedDate]
             );
             await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
@@ -3145,14 +4188,11 @@ async function deleteDailyLog(req, res) {
             const io = getIO();
             if (io) {
                 io.to(`user:${userId}`).emit('period:log_deleted', { logDate: parsedDate });
-                io.to(`room:${coupleRoomId}`).except(`user:${userId}`).emit('period:cycles_updated', {
-                    action: 'log_deleted',
-                    date: parsedDate,
-                });
             }
         } catch (err) {
             logger.warn('[Period] Socket emit skipped:', err.message);
         }
+        emitPartnerPeriodSync(coupleRoomId, userId, ownerCtx);
 
         return res.json({ success: true, logDate: parsedDate });
     } catch (err) {
@@ -3186,7 +4226,10 @@ async function getCycleHistory(req, res) {
         const baseCycle = settingsRes.rows[0]?.cycle_length || 28;
         const baseDur = settingsRes.rows[0]?.period_duration || 5;
 
-        const stats = await computeCycleStats(pool, coupleRoomId, baseCycle, baseDur);
+        const rawStats = await computeCycleStats(pool, coupleRoomId, baseCycle, baseDur);
+        const stats = ownerCtx.isOwner
+            ? rawStats
+            : scrubCycleStatsForViewer(rawStats, { stripAssessment: ownerCtx.shareLevel === 'gentle' });
 
         return res.json({
             success: true,
@@ -3222,9 +4265,9 @@ async function toggleCycleStart(req, res) {
             return res.status(400).json({ error: 'Ngày bắt đầu không hợp lệ' });
         }
 
-        const { todayYmd } = resolveTodayYmd(req, 420);
+        const { todayYmd } = resolveTodayYmd(req, ownerCtx.tzOffsetMinutes);
 
-        const isActive = await withPeriodTx(pool, coupleRoomId, async (client) => {
+        const txStart = await withPeriodTx(pool, coupleRoomId, async (client) => {
             const existing = await client.query(
                 `SELECT id, start_date::text as start_date, end_date::text as end_date
                  FROM couple_period_cycles WHERE couple_room_id = $1 AND start_date = $2`,
@@ -3254,6 +4297,18 @@ async function toggleCycleStart(req, res) {
                 );
                 active = false;
             } else {
+                const nearCycleRes = await client.query(
+                    `SELECT start_date::text as start_date FROM couple_period_cycles
+                     WHERE couple_room_id = $1 AND ABS($2::date - start_date) < $3
+                     LIMIT 1`,
+                    [coupleRoomId, dateStr, PERIOD_THRESHOLDS.STORE_MIN_CYCLE]
+                );
+                if (nearCycleRes.rows.length > 0) {
+                    return {
+                        errorStatus: 400,
+                        errorMsg: `Hai chu kỳ liên tiếp phải cách nhau ít nhất ${PERIOD_THRESHOLDS.STORE_MIN_CYCLE} ngày`,
+                    };
+                }
                 // Explicit user action via "Mark cycle start" button records flow_intent = 'new_cycle'
                 await client.query(
                     `INSERT INTO couple_period_daily_logs (
@@ -3278,15 +4333,29 @@ async function toggleCycleStart(req, res) {
             }
 
             await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
-            return active;
+            return { active };
         });
 
-        const stats = await computeCycleStats(pool, coupleRoomId);
+        if (txStart?.errorStatus) {
+            return res.status(txStart.errorStatus).json({ error: txStart.errorMsg });
+        }
+        const isActive = txStart.active;
+
+        const settingsRes = await pool.query(
+            `SELECT cycle_length, period_duration FROM couple_period_settings WHERE couple_room_id = $1`,
+            [coupleRoomId]
+        );
+        const stats = await computeCycleStats(
+            pool,
+            coupleRoomId,
+            settingsRes.rows[0]?.cycle_length || 28,
+            settingsRes.rows[0]?.period_duration || 5
+        );
 
         try {
             const io = getIO();
             if (io) {
-                io.to(`room:${coupleRoomId}`).emit('period:cycles_updated', {
+                io.to(`user:${userId}`).emit('period:cycles_updated', {
                     action: isActive ? 'added' : 'removed',
                     date: dateStr,
                 });
@@ -3294,6 +4363,7 @@ async function toggleCycleStart(req, res) {
         } catch (err) {
             logger.warn('[Period] Socket emit skipped:', err.message);
         }
+        emitPartnerPeriodSync(coupleRoomId, userId, ownerCtx);
 
         return res.json({
             success: true,
@@ -3331,8 +4401,11 @@ async function toggleCycleEnd(req, res) {
         if (!dateStr) {
             return res.status(400).json({ error: 'Ngày kết thúc không hợp lệ' });
         }
+        if (cycleId !== undefined && cycleId !== null && String(cycleId).trim() !== '' && !UUID_RE.test(String(cycleId).trim())) {
+            return res.status(400).json({ error: 'Mã chu kỳ không hợp lệ' });
+        }
 
-        const { todayYmd } = resolveTodayYmd(req, 420);
+        const { todayYmd } = resolveTodayYmd(req, ownerCtx.tzOffsetMinutes);
 
         const txOut = await withPeriodTx(pool, coupleRoomId, async (client) => {
             let targetCycleId = cycleId;
@@ -3401,12 +4474,21 @@ async function toggleCycleEnd(req, res) {
         }
 
         const { targetCycleId, isAlreadyManualEnd, newEndDate, newDuration } = txOut;
-        const stats = await computeCycleStats(pool, coupleRoomId);
+        const settingsRes = await pool.query(
+            `SELECT cycle_length, period_duration FROM couple_period_settings WHERE couple_room_id = $1`,
+            [coupleRoomId]
+        );
+        const stats = await computeCycleStats(
+            pool,
+            coupleRoomId,
+            settingsRes.rows[0]?.cycle_length || 28,
+            settingsRes.rows[0]?.period_duration || 5
+        );
 
         try {
             const io = getIO();
             if (io) {
-                io.to(`room:${coupleRoomId}`).emit('period:cycles_updated', {
+                io.to(`user:${userId}`).emit('period:cycles_updated', {
                     action: 'updated',
                     cycleId: targetCycleId,
                     endDate: newEndDate,
@@ -3415,6 +4497,7 @@ async function toggleCycleEnd(req, res) {
         } catch (err) {
             logger.warn('[Period] Socket emit skipped:', err.message);
         }
+        emitPartnerPeriodSync(coupleRoomId, userId, ownerCtx);
 
         return res.json({
             success: true,
@@ -3434,33 +4517,45 @@ async function toggleCycleEnd(req, res) {
  * Flo-style multi-day period editor: adds/removes bleeding dates & re-clusters cycles cleanly.
  */
 async function bulkEditPeriodDays(req, res) {
-    const pool = getPool();
-    const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
-    const userId = req.dbUser?.id || req.user?.id;
-    if (!coupleRoomId) {
-        return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
-    }
-
-    await ensurePeriodTables(pool);
-    const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, userId);
-    if (!ownerCtx.isOwner) {
-        return res.status(403).json({ error: 'Chỉ bạn nữ mới có quyền chỉnh sửa ngày kinh' });
-    }
-
-    const addDates = Array.from(
-        new Set(((req.body?.addDates ?? req.body?.add_dates) || []).map(normalizeYMD).filter(Boolean))
-    );
-    const removeDates = Array.from(
-        new Set(((req.body?.removeDates ?? req.body?.remove_dates) || []).map(normalizeYMD).filter(Boolean))
-    );
-
-    if (addDates.length === 0 && removeDates.length === 0) {
-        return res.status(400).json({ error: 'Không có ngày nào thay đổi' });
-    }
-
-    const { todayYmd, tzOffset } = resolveTodayYmd(req, 420);
-
     try {
+        const pool = getPool();
+        const coupleRoomId = req.coupleRoom?.id || req.user?.coupleRoomId;
+        const userId = req.dbUser?.id || req.user?.id;
+        if (!coupleRoomId) {
+            return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
+        }
+
+        const rawAdd = req.body?.addDates ?? req.body?.add_dates;
+        const rawRemove = req.body?.removeDates ?? req.body?.remove_dates;
+        if (rawAdd !== undefined && rawAdd !== null && !Array.isArray(rawAdd)) {
+            return res.status(400).json({ error: 'Danh sách addDates phải là mảng ngày YYYY-MM-DD' });
+        }
+        if (rawRemove !== undefined && rawRemove !== null && !Array.isArray(rawRemove)) {
+            return res.status(400).json({ error: 'Danh sách removeDates phải là mảng ngày YYYY-MM-DD' });
+        }
+        if (((rawAdd?.length || 0) + (rawRemove?.length || 0)) > 90) {
+            return res.status(400).json({ error: 'Mỗi lần chỉ được chỉnh sửa tối đa 90 ngày' });
+        }
+
+        await ensurePeriodTables(pool);
+        const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, userId);
+        if (!ownerCtx.isOwner) {
+            return res.status(403).json({ error: 'Chỉ bạn nữ mới có quyền chỉnh sửa ngày kinh' });
+        }
+
+        const addDates = Array.from(
+            new Set((rawAdd || []).map(normalizeYMD).filter(Boolean))
+        );
+        const removeDates = Array.from(
+            new Set((rawRemove || []).map(normalizeYMD).filter(Boolean))
+        );
+
+        if (addDates.length === 0 && removeDates.length === 0) {
+            return res.status(400).json({ error: 'Không có ngày nào thay đổi' });
+        }
+
+        const { todayYmd, tzOffset } = resolveTodayYmd(req, ownerCtx.tzOffsetMinutes);
+
         const rebuiltResult = await withPeriodTx(pool, coupleRoomId, async (client) => {
             // Amendment #4: Smartly auto-tag brand-new cycle starts (>= 15d after previous start)
             let autoNewStarts = new Set();
@@ -3487,6 +4582,20 @@ async function bulkEditPeriodDays(req, res) {
                 autoNewStarts = new Set(
                     tagNewClusterStarts(addDates, remainingExistingFlows, remainingStarts)
                 );
+
+                // If user prepended bleeding days 1..3 days immediately before an existing 'new_cycle' day,
+                // clear the old 'new_cycle' tag so the cycle start shifts smoothly to the newly prepended day!
+                for (const d of addDates) {
+                    await client.query(
+                        `UPDATE couple_period_daily_logs
+                         SET flow_intent = NULL, updated_at = NOW()
+                         WHERE couple_room_id = $1
+                           AND log_date > $2::date
+                           AND log_date <= ($2::date + INTERVAL '3 days')
+                           AND flow_intent = 'new_cycle'`,
+                        [coupleRoomId, d]
+                    );
+                }
             }
 
             for (const d of addDates) {
@@ -3518,6 +4627,12 @@ async function bulkEditPeriodDays(req, res) {
                      WHERE couple_room_id = $1 AND log_date = ANY($2::date[])`,
                     [coupleRoomId, removeDates]
                 );
+                await client.query(
+                    `UPDATE couple_period_cycles
+                     SET end_source = 'open', end_date = NULL, updated_at = NOW()
+                     WHERE couple_room_id = $1 AND end_source = 'manual' AND end_date = ANY($2::date[])`,
+                    [coupleRoomId, removeDates]
+                );
             }
 
             if (addDates.length > 0) {
@@ -3531,31 +4646,37 @@ async function bulkEditPeriodDays(req, res) {
 
             return rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
         });
-        req._bulkPendingFlows = rebuiltResult?.pendingFlowConfirmations || [];
+
+        const snapshot = await buildPeriodSnapshot(
+            pool,
+            coupleRoomId,
+            userId,
+            hasExplicitTzParam(req) ? tzOffset : null,
+            hasExplicitClockParam(req) ? todayYmd : null
+        );
+
+        try {
+            const io = getIO();
+            if (io) {
+                io.to(`user:${userId}`).emit('period:cycles_updated', {
+                    action: 'bulk_updated',
+                });
+            }
+        } catch (err) {
+            logger.warn('[Period] Socket emit skipped:', err.message);
+        }
+        emitPartnerPeriodSync(coupleRoomId, userId, ownerCtx);
+
+        return res.json({
+            success: true,
+            period: snapshot,
+            stats: snapshot.cycleStats,
+            pendingFlowConfirmations: rebuiltResult?.pendingFlowConfirmations || [],
+        });
     } catch (err) {
         logger.error('Error in bulkEditPeriodDays:', err);
         return res.status(500).json({ error: 'Không thể lưu chỉnh sửa nhiều ngày kinh' });
     }
-
-    const snapshot = await buildPeriodSnapshot(pool, coupleRoomId, userId, tzOffset, todayYmd);
-
-    try {
-        const io = getIO();
-        if (io) {
-            io.to(`room:${coupleRoomId}`).emit('period:cycles_updated', {
-                action: 'bulk_updated',
-            });
-        }
-    } catch (err) {
-        logger.warn('[Period] Socket emit skipped:', err.message);
-    }
-
-    return res.json({
-        success: true,
-        period: snapshot,
-        stats: snapshot.cycleStats,
-        pendingFlowConfirmations: req._bulkPendingFlows || [],
-    });
 }
 
 /**
@@ -3571,6 +4692,9 @@ async function deleteCycle(req, res) {
         if (!coupleRoomId) {
             return res.status(400).json({ error: 'Chưa tham gia phòng đôi' });
         }
+        if (!UUID_RE.test(String(id || '').trim())) {
+            return res.status(400).json({ error: 'Mã chu kỳ không hợp lệ' });
+        }
 
         await ensurePeriodTables(pool);
         const ownerCtx = await resolveFemaleOwnerContext(pool, coupleRoomId, userId);
@@ -3578,7 +4702,7 @@ async function deleteCycle(req, res) {
             return res.status(403).json({ error: 'Chỉ bạn nữ mới có quyền xóa lịch sử chu kỳ' });
         }
 
-        const { todayYmd } = resolveTodayYmd(req, 420);
+        const { todayYmd } = resolveTodayYmd(req, ownerCtx.tzOffsetMinutes);
         await withPeriodTx(pool, coupleRoomId, async (client) => {
             const cRes = await client.query(
                 `SELECT start_date::text as start_date, end_date::text as end_date
@@ -3613,12 +4737,21 @@ async function deleteCycle(req, res) {
             await rebuildCyclesFromLogs(client, coupleRoomId, userId, todayYmd);
         });
 
-        const stats = await computeCycleStats(pool, coupleRoomId);
+        const settingsRes = await pool.query(
+            `SELECT cycle_length, period_duration FROM couple_period_settings WHERE couple_room_id = $1`,
+            [coupleRoomId]
+        );
+        const stats = await computeCycleStats(
+            pool,
+            coupleRoomId,
+            settingsRes.rows[0]?.cycle_length || 28,
+            settingsRes.rows[0]?.period_duration || 5
+        );
 
         try {
             const io = getIO();
             if (io) {
-                io.to(`room:${coupleRoomId}`).emit('period:cycles_updated', {
+                io.to(`user:${userId}`).emit('period:cycles_updated', {
                     action: 'deleted',
                     cycleId: id,
                 });
@@ -3626,6 +4759,7 @@ async function deleteCycle(req, res) {
         } catch (err) {
             logger.warn('[Period] Socket emit skipped:', err.message);
         }
+        emitPartnerPeriodSync(coupleRoomId, userId, ownerCtx);
 
         return res.json({ success: true, stats });
     } catch (err) {
@@ -3639,11 +4773,15 @@ module.exports = {
     getPeriodData,
     updatePeriodSettings,
     updatePeriodReminders,
+    updatePartnerPreferences,
     ackLocalReminders,
     snoozeLatePeriod,
     sendPeriodSOS,
+    ackPeriodSOS,
     sendPeriodCare,
+    sendPeriodCareThanks,
     setPeriodRole,
+    loadRecentCareLoop,
     getDailyLogs,
     upsertDailyLog,
     resolvePendingFlow,

@@ -83,11 +83,20 @@ async function login(req, res, next) {
                              DO UPDATE SET female_user_id = COALESCE(couple_period_settings.female_user_id, $2), updated_at = NOW()`,
                             [roomId, user.id]
                         );
-                    } else {
+                    } else if (gender === 'male') {
+                        // Never wipe female_user_id if the room already has configured cycle dates, cycles, or daily logs!
                         await query(
-                            `UPDATE couple_period_settings
+                            `UPDATE couple_period_settings cps
                              SET female_user_id = NULL, updated_at = NOW()
-                             WHERE couple_room_id = $1 AND female_user_id = $2`,
+                             WHERE cps.couple_room_id = $1
+                               AND cps.female_user_id = $2
+                               AND cps.last_period_date IS NULL
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM couple_period_daily_logs l WHERE l.couple_room_id = $1
+                               )
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM couple_period_cycles c WHERE c.couple_room_id = $1
+                               )`,
                             [roomId, user.id]
                         );
                     }

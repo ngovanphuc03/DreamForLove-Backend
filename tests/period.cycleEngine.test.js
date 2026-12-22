@@ -2,6 +2,7 @@
 
 const {
     PERIOD_THRESHOLDS,
+    normalizeYMD,
     wilcoxFertilityForOffset,
     classifyNewFlowDay,
     computeCyclesFromLogs,
@@ -21,6 +22,9 @@ const {
     resolveCycleClearSpanEnd,
     rebuildCyclesFromLogs,
     filterPeriodResponseForViewer,
+    bulkEditPeriodDays,
+    getLocalTodayYMD,
+    addDaysYMD,
 } = require('../src/controllers/period.controller');
 
 describe('periodCycleEngine — Pure Idempotent Cycle Engine (Plan v2)', () => {
@@ -266,13 +270,23 @@ describe('periodCycleEngine — Pure Idempotent Cycle Engine (Plan v2)', () => {
         expect(todayEntry.cycleDay).toBe(statusData.currentCycleDay);
         expect(todayEntry.phase).toBe(statusData.phase);
 
-        const forecast = buildPartnerCareForecast({
+        const forecastDetailed = buildPartnerCareForecast({
             statusData,
             symptomPatterns: [{ phase: 'luteal', topSymptoms: [{ name: 'Đau lưng', count: 3 }] }],
+            shareLevel: 'detailed',
         });
-        expect(forecast.active).toBe(true);
-        expect(forecast.targetPhase).toBe('pms');
-        expect(forecast.topComfortTips.join(' ')).toContain('Đau lưng');
+        expect(forecastDetailed.active).toBe(true);
+        expect(forecastDetailed.targetPhase).toBe('pms');
+        expect(forecastDetailed.topComfortTips.join(' ')).toContain('Đau lưng');
+
+        // Fail-closed privacy: gentle (and default) MUST NOT leak symptom names
+        const forecastGentle = buildPartnerCareForecast({
+            statusData,
+            symptomPatterns: [{ phase: 'luteal', topSymptoms: [{ name: 'Đau lưng', count: 3 }] }],
+            shareLevel: 'gentle',
+        });
+        expect(forecastGentle.active).toBe(true);
+        expect(forecastGentle.topComfortTips.join(' ')).not.toContain('Đau lưng');
     });
 
     test('10. In-expected-window avoids panic late alert when within personal stdDev', () => {
@@ -537,26 +551,731 @@ describe('periodCycleEngine — Pure Idempotent Cycle Engine (Plan v2)', () => {
             ({ snoozeLatePeriod: isolatedSnooze } = require('../src/controllers/period.controller'));
         });
 
+        const liveTodayYmd = getLocalTodayYMD(420, new Date());
+        const expectedSnoozeUntil = addDaysYMD(liveTodayYmd, 2);
+
         // Partner rejected with 403
         const r403 = makeRes();
         await isolatedSnooze({
             coupleRoom: { id: 'room-1' },
             dbUser: { id: 'male-1' },
             body: { days: 2 },
-            headers: { 'x-client-date': '2026-12-19', 'x-timezone-offset': '420' },
+            headers: { 'x-client-date': liveTodayYmd, 'x-timezone-offset': '420' },
         }, r403);
         expect(r403.statusCode).toBe(403);
 
-        // Female owner snoozes 2 days -> sets late_snooze_until = 2026-12-21
+        // Female owner snoozes 2 days -> sets late_snooze_until = liveTodayYmd + 2
         const rOk = makeRes();
         await isolatedSnooze({
             coupleRoom: { id: 'room-1' },
             dbUser: { id: 'female-1' },
             body: { days: 2 },
-            headers: { 'x-client-date': '2026-12-19', 'x-timezone-offset': '420' },
+            headers: { 'x-client-date': liveTodayYmd, 'x-timezone-offset': '420' },
         }, rOk);
         expect(rOk.statusCode).toBe(200);
         expect(rOk.body.success).toBe(true);
-        expect(queries.some(q => q.sql.includes('late_snooze_until = $2::date') && q.params[1] === '2026-12-21')).toBe(true);
+        expect(queries.some(q => q.sql.includes('late_snooze_until = $2::date') && q.params[1] === expectedSnoozeUntil)).toBe(true);
+    });
+
+    test('18. Hormonal contraception suppresses ovulation prediction, timeline peak & risky intimacy', () => {
+        const status = calculatePeriodStatus('2026-12-01', 28, 5, {
+            todayYmd: '2026-12-14', // Day 14 (would normally be peak ovulation ~33%)
+            hormonalContraception: true,
+        });
+        expect(status.hormonalContraception).toBe(true);
+        expect(status.ovulationDate).toBeNull();
+        expect(status.ovulationDay).toBe(0);
+        expect(status.isOvulationToday).toBe(false);
+        expect(status.fertility).toBe('suppressed');
+        expect(status.fertilityChancePercent).toBe(0);
+        expect(status.phase).toBe('follicular');
+
+        const meta = buildPredictionMeta({
+            effectiveCycleLength: 28,
+            hormonalContraception: true,
+        });
+        expect(meta.hormonalContraception).toBe(true);
+        expect(meta.reasons.some(r => r.includes('tránh thai nội tiết'))).toBe(true);
+
+        const timeline = buildDayTimeline({
+            todayYmd: '2026-12-14',
+            lastPeriodYmd: '2026-12-01',
+            effectiveCycleLength: 28,
+            effectiveDuration: 5,
+            statusData: status,
+            predictionMeta: meta,
+            logs: [{ log_date: '2026-12-14', intimacy: 'unprotected' }],
+            hormonalContraception: true,
+        });
+        expect(timeline.some(e => e.phase === 'ovulation')).toBe(false);
+        expect(timeline.every(e => e.fertilityChancePercent === 0)).toBe(true);
+        expect(timeline.every(e => e.isRiskyIntimacy === false)).toBe(true);
+    });
+
+    test('19. Gentle share blocks getDailyLogs & scrubs forecast; Private keeps Care Loop without cycle leak', async () => {
+        const makeRes = () => {
+            const res = { statusCode: 200, body: null };
+            res.status = (c) => { res.statusCode = c; return res; };
+            res.json = (b) => { res.body = b; return res; };
+            return res;
+        };
+        let queriedLogsTable = false;
+        let isolatedGetDailyLogs;
+        jest.isolateModules(() => {
+            jest.doMock('../src/config/database', () => ({
+                getPool: () => ({
+                    query: async (sql, params = []) => {
+                        const s = String(sql);
+                        if (s.includes('FROM couple_period_settings')) {
+                            return { rows: [{ female_user_id: 'female-1', last_period_date: '2026-12-01', share_level: 'gentle', hidden_for_room: false }] };
+                        }
+                        if (s.includes('FROM couple_period_daily_logs')) {
+                            queriedLogsTable = true;
+                        }
+                        return { rows: [] };
+                    },
+                }),
+            }));
+            ({ getDailyLogs: isolatedGetDailyLogs } = require('../src/controllers/period.controller'));
+        });
+
+        const res = makeRes();
+        await isolatedGetDailyLogs({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'male-1' },
+            query: {},
+            headers: { 'x-timezone-offset': '420' },
+        }, res);
+        expect(res.statusCode).toBe(200);
+        expect(res.body.logs).toEqual([]);
+        expect(queriedLogsTable).toBe(false);
+
+        const priv = filterPeriodResponseForViewer({
+            configured: true,
+            phase: 'ovulation',
+            activeSos: { id: 'sos-1', eventType: 'sos', message: 'Cần ôm' },
+            latestCareEvent: { id: 'care-1', eventType: 'care', message: 'Qua ngay' },
+            reminders: { partnerDiscreetMode: true },
+        }, { isOwner: false, shareLevel: 'private', hiddenForRoom: true });
+        expect(priv.isHiddenPrivate).toBe(true);
+        expect(priv.ovulationDate).toBeUndefined();
+        expect(priv.activeSos.id).toBe('sos-1');
+        expect(priv.latestCareEvent.id).toBe('care-1');
+        expect(priv.reminders.partnerDiscreetMode).toBe(true);
+    });
+
+    test('20. PeriodReminderJob skips duplicate partner push when validUntil active, skips ovulation on pill & uses discreet copy', async () => {
+        const sentPushes = [];
+        let runPeriodReminderSweep;
+        // 2026-12-19 02:00 UTC === 09:00 UTC+7
+        const now = new Date('2026-12-19T02:00:00.000Z');
+        const futureValid = new Date(now.getTime() + 7 * 86400000).toISOString();
+
+        jest.isolateModules(() => {
+            jest.doMock('../src/config/firebase', () => ({
+                sendPushNotification: async (payload) => { sentPushes.push(payload); return true; },
+            }));
+            jest.doMock('../src/config/database', () => ({
+                getPool: () => ({
+                    query: async (sql, params = []) => {
+                        const s = String(sql);
+                        if (s.includes('FROM couple_period_settings cps')) {
+                            return {
+                                rows: [
+                                    {
+                                        // Room 1: partner_local_reminders_valid_until still valid -> skip partner push;
+                                        // hormonal_contraception=true -> skip ovulation; discreet_notifications=true -> discreet female copy.
+                                        couple_room_id: 'room-1',
+                                        female_user_id: 'f1',
+                                        tz_offset_minutes: 420,
+                                        share_level: 'gentle',
+                                        hidden_for_room: false,
+                                        reminder_enabled: true,
+                                        reminder_days_before: 2,
+                                        reminder_ovulation: true,
+                                        reminder_late: true,
+                                        reminder_partner_before: true,
+                                        reminder_hour: 9,
+                                        local_reminders_valid_until: null,
+                                        partner_local_reminders_valid_until: futureValid,
+                                        hormonal_contraception: true,
+                                        discreet_notifications: true,
+                                        partner_discreet_notifications: true,
+                                        is_irregular: false,
+                                        late_snooze_until: null,
+                                        user_a_id: 'f1',
+                                        user_b_id: 'm1',
+                                        user_a_fcm: 'tok-f1',
+                                        user_b_fcm: 'tok-m1',
+                                        user_a_name: 'Linh',
+                                        user_b_name: 'Nam',
+                                    },
+                                    {
+                                        // Room 2: expired partner_local_reminders_valid_until -> fallback partner push WITH discreet copy!
+                                        couple_room_id: 'room-2',
+                                        female_user_id: 'f2',
+                                        tz_offset_minutes: 420,
+                                        share_level: 'gentle',
+                                        hidden_for_room: false,
+                                        reminder_enabled: true,
+                                        reminder_days_before: 2,
+                                        reminder_ovulation: false,
+                                        reminder_late: false,
+                                        reminder_partner_before: true,
+                                        reminder_hour: 9,
+                                        local_reminders_valid_until: futureValid,
+                                        partner_local_reminders_valid_until: null,
+                                        hormonal_contraception: false,
+                                        discreet_notifications: false,
+                                        partner_discreet_notifications: true,
+                                        is_irregular: false,
+                                        late_snooze_until: null,
+                                        user_a_id: 'f2',
+                                        user_b_id: 'm2',
+                                        user_a_fcm: 'tok-f2',
+                                        user_b_fcm: 'tok-m2',
+                                        user_a_name: 'An',
+                                        user_b_name: 'Minh',
+                                    },
+                                ],
+                            };
+                        }
+                        if (s.includes('SELECT last_period_date::text')) {
+                            const roomId = params[0];
+                            // last_period_date = 2026-11-23, len=28 -> next = 2026-12-21 -> on 2026-12-19 daysUntilNext = 2!
+                            return {
+                                rows: [{
+                                    last_period_date: '2026-11-23',
+                                    cycle_length: 28,
+                                    period_duration: 5,
+                                    female_user_id: roomId === 'room-1' ? 'f1' : 'f2',
+                                    share_level: 'gentle',
+                                    hormonal_contraception: roomId === 'room-1',
+                                    tz_offset_minutes: 420,
+                                }],
+                            };
+                        }
+                        if (s.includes('INSERT INTO couple_period_reminder_dispatches')) {
+                            return { rowCount: 1, rows: [{ id: 'd1' }] };
+                        }
+                        return { rows: [] };
+                    },
+                }),
+            }));
+            ({ runPeriodReminderSweep } = require('../src/jobs/periodReminder.job'));
+        });
+
+        await runPeriodReminderSweep(now);
+        // Room 1: female gets discreet period_soon (NO 'kỳ dâu'), partner m1 skipped because futureValid is active
+        const pushF1 = sentPushes.find(p => p.token === 'tok-f1');
+        expect(pushF1).toBeDefined();
+        expect(pushF1.title).not.toContain('kỳ dâu');
+        expect(sentPushes.find(p => p.token === 'tok-m1')).toBeUndefined();
+
+        // Room 2: partner m2 gets discreet fallback push
+        const pushM2 = sentPushes.find(p => p.token === 'tok-m2');
+        expect(pushM2).toBeDefined();
+        expect(pushM2.title).toContain('Gợi ý nhỏ');
+        expect(pushM2.title).not.toContain('kỳ');
+    });
+
+    test('21. Care Loop DB persistence: sendPeriodSOS -> sendPeriodCare (auto-acks SOS) -> sendPeriodCareThanks -> snapshot', async () => {
+        const makeRes = () => {
+            const res = { statusCode: 200, body: null };
+            res.status = (c) => { res.statusCode = c; return res; };
+            res.json = (b) => { res.body = b; return res; };
+            return res;
+        };
+        const careEvents = [];
+        let idCounter = 1;
+        let controller;
+        jest.isolateModules(() => {
+            jest.doMock('../src/socket/socket.handler', () => ({
+                getIO: () => ({ to: () => ({ except: () => ({ emit: () => {} }), emit: () => {} }) }),
+                isUserOnline: () => true,
+            }));
+            jest.doMock('../src/config/firebase', () => ({
+                sendPushNotification: async () => true,
+            }));
+            jest.doMock('../src/config/database', () => ({
+                getPool: () => ({
+                    query: async (sql, params = []) => {
+                        const s = String(sql);
+                        if (s.includes('INSERT INTO couple_period_care_events')) {
+                            if (s.includes("'sos'")) {
+                                const row = {
+                                    id: '11111111-1111-4111-8111-11111111111' + (idCounter++),
+                                    couple_room_id: params[0],
+                                    sender_user_id: params[1],
+                                    event_type: 'sos',
+                                    action_type: null,
+                                    symptom: params[2],
+                                    message: params[3],
+                                    parent_event_id: null,
+                                    acknowledged_at: null,
+                                    created_at: new Date(),
+                                    sender_name: 'Linh',
+                                };
+                                careEvents.unshift(row);
+                                return { rows: [row] };
+                            }
+                            if (s.includes("'care'")) {
+                                const row = {
+                                    id: '22222222-2222-4222-8222-22222222222' + (idCounter++),
+                                    couple_room_id: params[0],
+                                    sender_user_id: params[1],
+                                    event_type: 'care',
+                                    action_type: params[2],
+                                    symptom: null,
+                                    message: params[3],
+                                    parent_event_id: params[4],
+                                    acknowledged_at: null,
+                                    created_at: new Date(),
+                                    sender_name: 'Nam',
+                                };
+                                careEvents.unshift(row);
+                                return { rows: [row] };
+                            }
+                            if (s.includes("'thanks'")) {
+                                const row = {
+                                    id: '33333333-3333-4333-8333-33333333333' + (idCounter++),
+                                    couple_room_id: params[0],
+                                    sender_user_id: params[1],
+                                    event_type: 'thanks',
+                                    action_type: 'thanks',
+                                    symptom: null,
+                                    message: params[2],
+                                    parent_event_id: params[3],
+                                    acknowledged_at: null,
+                                    created_at: new Date(),
+                                    sender_name: 'Linh',
+                                };
+                                careEvents.unshift(row);
+                                return { rows: [row] };
+                            }
+                        }
+                        if (s.includes('UPDATE couple_period_care_events')) {
+                            for (const ev of careEvents) {
+                                if (ev.event_type === 'sos') ev.acknowledged_at = new Date();
+                            }
+                            return { rows: [] };
+                        }
+                        if (s.includes('FROM couple_period_care_events WHERE id = $1')) {
+                            const found = careEvents.find(ev => ev.id === params[0]);
+                            return { rows: found ? [found] : [] };
+                        }
+                        if (s.includes('FROM couple_period_care_events e')) {
+                            return { rows: careEvents };
+                        }
+                        if (s.includes('display_name FROM users')) {
+                            return { rows: [{ display_name: params[0] === 'f1' ? 'Linh' : 'Nam' }] };
+                        }
+                        return { rows: [] };
+                    },
+                }),
+            }));
+            controller = require('../src/controllers/period.controller');
+        });
+
+        const rSos = makeRes();
+        await controller.sendPeriodSOS({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'f1' },
+            body: { note: 'Đau bụng quá' },
+        }, rSos);
+        expect(rSos.statusCode).toBe(200);
+        const sosId = rSos.body.sos.id;
+
+        const loopAfterSos = await controller.loadRecentCareLoop(
+            { query: async () => ({ rows: careEvents }) },
+            'room-1'
+        );
+        expect(loopAfterSos.activeSos.id).toBe(sosId);
+
+        const rCare = makeRes();
+        await controller.sendPeriodCare({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'm1' },
+            body: { message: 'Đang mua trà gừng', replyToSosId: sosId },
+        }, rCare);
+        expect(rCare.statusCode).toBe(200);
+        const careId = rCare.body.care.id;
+
+        const rThanks = makeRes();
+        await controller.sendPeriodCareThanks({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'f1' },
+            body: { careEventId: careId },
+        }, rThanks);
+        expect(rThanks.statusCode).toBe(200);
+
+        const finalLoop = await controller.loadRecentCareLoop(
+            { query: async () => ({ rows: careEvents }) },
+            'room-1'
+        );
+        expect(finalLoop.activeSos).toBeNull();
+        expect(finalLoop.latestCareEvent.id).toBe(careId);
+        expect(finalLoop.latestCareEvent.thankedByGirl).toBe(true);
+    });
+
+    test('22. normalizeYMD rejects impossible calendar dates (2026-02-30) & bulkEditPeriodDays safely returns 400 on malformed payloads', async () => {
+        expect(normalizeYMD('2026-02-30')).toBeNull();
+        expect(normalizeYMD('2026-04-31')).toBeNull();
+        expect(normalizeYMD('2026-13-01')).toBeNull();
+        expect(normalizeYMD('2026-02-28')).toBe('2026-02-28');
+        expect(normalizeYMD('2028-02-29')).toBe('2028-02-29');
+
+        const makeRes = () => {
+            const res = { statusCode: 200, body: null };
+            res.status = (c) => { res.statusCode = c; return res; };
+            res.json = (b) => { res.body = b; return res; };
+            return res;
+        };
+
+        const rBadType = makeRes();
+        await expect(
+            bulkEditPeriodDays({
+                coupleRoom: { id: 'room-1' },
+                dbUser: { id: 'f1' },
+                body: { addDates: '2026-03-01' },
+            }, rBadType)
+        ).resolves.toBeDefined();
+        expect(rBadType.statusCode).toBe(400);
+
+        const rTooMany = makeRes();
+        await bulkEditPeriodDays({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'f1' },
+            body: { addDates: Array.from({ length: 95 }, (_, i) => addDaysYMD('2026-01-01', i)) },
+        }, rTooMany);
+        expect(rTooMany.statusCode).toBe(400);
+    });
+
+    test('23. setPeriodRole blocks partner ownership takeover even when last_period_date IS NULL and blocks role flip once records exist', async () => {
+        const makeRes = () => {
+            const res = { statusCode: 200, body: null };
+            res.status = (c) => { res.statusCode = c; return res; };
+            res.json = (b) => { res.body = b; return res; };
+            return res;
+        };
+
+        let controller;
+        jest.isolateModules(() => {
+            const mockClient = {
+                query: async (sql) => {
+                    const s = String(sql);
+                    if (s.includes('FROM couple_period_settings WHERE couple_room_id')) {
+                        return { rows: [{ female_user_id: 'female-owner', last_period_date: null }] };
+                    }
+                    if (s.includes('has_logs')) {
+                        return { rows: [{ has_logs: true, has_cycles: false }] };
+                    }
+                    return { rows: [] };
+                },
+                release: () => {},
+            };
+            jest.doMock('../src/config/database', () => ({
+                getPool: () => ({
+                    query: mockClient.query,
+                    connect: async () => mockClient,
+                }),
+            }));
+            controller = require('../src/controllers/period.controller');
+        });
+
+        // Partner tries to hijack ownership while last_period_date is NULL -> 403
+        const rHijack = makeRes();
+        await controller.setPeriodRole({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'male-partner' },
+            body: { role: 'female' },
+        }, rHijack);
+        expect(rHijack.statusCode).toBe(403);
+
+        // Female owner tries to flip DB ownership to male while logs already exist -> 403 (use local preview instead!)
+        const rSelfLockout = makeRes();
+        await controller.setPeriodRole({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'female-owner' },
+            body: { role: 'male' },
+        }, rSelfLockout);
+        expect(rSelfLockout.statusCode).toBe(403);
+
+        // Invalid role value -> 400
+        const rInvalid = makeRes();
+        await controller.setPeriodRole({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'female-owner' },
+            body: { role: 'admin' },
+        }, rInvalid);
+        expect(rInvalid.statusCode).toBe(400);
+    });
+
+    test('24. filterPeriodResponseForViewer enforces strict gentle allowlist (zero hormonal/LH/FIGO/notes leak) and detailed intimacy alert scrubbing', () => {
+        const sensitiveOwnerPayload = {
+            configured: true,
+            asOfDate: '2026-12-21',
+            lastPeriodDate: '2026-12-10',
+            nextPeriodDate: '2027-01-07',
+            ovulationDate: null,
+            cycleLength: 28,
+            periodDuration: 5,
+            currentCycleDay: 12,
+            daysUntilNext: 17,
+            daysLate: 0,
+            ovulationDay: 0,
+            fertileWindowStart: 0,
+            fertileWindowEnd: 0,
+            phase: 'follicular',
+            phaseName: 'Chu Kỳ Dùng Thuốc Nội Tiết',
+            status: 'snoozed_waiting',
+            fertility: 'suppressed',
+            fertilityLabel: 'Đang dùng tránh thai nội tiết',
+            fertilityChancePercent: 0,
+            estrogenLevel: 'Ổn định theo thuốc',
+            progesteroneLevel: 'Ổn định theo thuốc',
+            hormonalContraception: true,
+            pregnancyPending: false,
+            isIrregular: true,
+            adviceForSelf: 'Nhớ uống viên thuốc hàng ngày đúng giờ',
+            adviceForPartner: 'Quan tâm nhẹ nhàng hôm nay nhé',
+            notes: 'Ghi chú riêng tư của bạn nữ',
+            emergencyAlert: { active: true, title: 'Khung giờ vàng 72h' },
+            emergencyPillNotice: 'Đã uống thuốc khẩn cấp',
+            pregnancyRiskAlert: { active: true, title: 'Thử que HCG' },
+            cycleStats: {
+                hasHistory: true,
+                avgCycleLength: 28,
+                avgPeriodDuration: 5,
+                regularity: 'irregular',
+                regularityLabel: 'Chu kỳ có biến động',
+                stdDev: 4.8,
+                cycles: [{ id: 'c1', start_date: '2026-12-10', notes: 'Bí mật riêng' }],
+                medicalAssessment: { status: 'needs_attention', title: 'Đa nang buồng trứng' },
+            },
+            predictionMeta: {
+                windowStart: '2027-01-03',
+                windowEnd: '2027-01-11',
+                windowRadiusDays: 4,
+                confidenceScore: 80,
+                isIrregular: true,
+                hormonalContraception: true,
+                reasons: ['Đang bật chế độ tránh thai nội tiết', 'Que LH đạt đỉnh'],
+            },
+            dayTimeline: [
+                {
+                    date: '2026-12-21',
+                    cycleDay: 12,
+                    phase: 'ovulation',
+                    phaseName: 'Que LH Dương Tính',
+                    statusText: 'Chu kỳ dùng thuốc nội tiết',
+                    fertilityLabel: 'Đang dùng tránh thai nội tiết',
+                    fertilityChancePercent: 31,
+                    hasIntimacy: true,
+                    isRiskyIntimacy: true,
+                },
+            ],
+        };
+
+        const gentle = filterPeriodResponseForViewer(sensitiveOwnerPayload, {
+            isOwner: false,
+            shareLevel: 'gentle',
+            hiddenForRoom: false,
+        });
+        const serializedGentle = JSON.stringify(gentle);
+        expect(serializedGentle).not.toContain('tránh thai nội tiết');
+        expect(serializedGentle).not.toContain('Thuốc Nội Tiết');
+        expect(serializedGentle).not.toContain('Que LH');
+        expect(serializedGentle).not.toContain('Đa nang');
+        expect(serializedGentle).not.toContain('Bí mật riêng');
+        expect(serializedGentle).not.toContain('Ghi chú riêng tư');
+        expect(serializedGentle).not.toContain('uống viên thuốc');
+        expect(gentle.status).not.toBe('snoozed_waiting');
+        expect(gentle.adviceForSelf).toBeNull();
+        expect(gentle.cycleStats.medicalAssessment).toBeNull();
+        expect(gentle.predictionMeta.reasons).toEqual([]);
+
+        const detailed = filterPeriodResponseForViewer(
+            { ...sensitiveOwnerPayload, shareIntimacyWithPartner: false },
+            { isOwner: false, shareLevel: 'detailed', hiddenForRoom: false }
+        );
+        expect(detailed.emergencyAlert).toBeNull();
+        expect(detailed.emergencyPillNotice).toBeNull();
+        expect(detailed.pregnancyRiskAlert).toBeNull();
+        expect(detailed.adviceForSelf).toBeNull();
+        expect(detailed.cycleStats.cycles[0].notes).toBe('');
+    });
+
+    test('25. Care Loop enforces role checks & blocks cross-room parent_event_id FK injection', async () => {
+        const makeRes = () => {
+            const res = { statusCode: 200, body: null };
+            res.status = (c) => { res.statusCode = c; return res; };
+            res.json = (b) => { res.body = b; return res; };
+            return res;
+        };
+
+        let controller;
+        jest.isolateModules(() => {
+            jest.doMock('../src/config/database', () => ({
+                getPool: () => ({
+                    query: async (sql) => {
+                        const s = String(sql);
+                        if (s.includes('FROM couple_period_settings')) {
+                            return { rows: [{ female_user_id: 'f1', share_level: 'gentle', hidden_for_room: false, tz_offset_minutes: 420 }] };
+                        }
+                        if (s.includes('FROM couple_period_care_events WHERE id = $1')) {
+                            // Belongs to ANOTHER couple room!
+                            return { rows: [{ id: '11111111-1111-4111-8111-111111111111', couple_room_id: 'other-room', event_type: 'sos' }] };
+                        }
+                        if (s.includes('UPDATE couple_period_care_events') && s.includes('RETURNING id')) {
+                            return { rowCount: 0, rows: [] };
+                        }
+                        return { rows: [] };
+                    },
+                }),
+            }));
+            controller = require('../src/controllers/period.controller');
+        });
+
+        // Partner cannot send SOS (female-only) -> 403
+        const rPartnerSos = makeRes();
+        await controller.sendPeriodSOS({ coupleRoom: { id: 'room-1' }, dbUser: { id: 'm1' }, body: {} }, rPartnerSos);
+        expect(rPartnerSos.statusCode).toBe(403);
+
+        // Female cannot call sendPeriodCare (partner-only) -> 403
+        const rFemaleCare = makeRes();
+        await controller.sendPeriodCare({ coupleRoom: { id: 'room-1' }, dbUser: { id: 'f1' }, body: {} }, rFemaleCare);
+        expect(rFemaleCare.statusCode).toBe(403);
+
+        // Partner passing cross-room replyToSosId -> 404 (blocked!)
+        const rCrossRoomCare = makeRes();
+        await controller.sendPeriodCare({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'm1' },
+            body: { message: 'Test', replyToSosId: '11111111-1111-4111-8111-111111111111' },
+        }, rCrossRoomCare);
+        expect(rCrossRoomCare.statusCode).toBe(404);
+
+        // Partner acking non-existent SOS -> 404
+        const rMissingAck = makeRes();
+        await controller.ackPeriodSOS({
+            coupleRoom: { id: 'room-1' },
+            dbUser: { id: 'm1' },
+            params: { id: '11111111-1111-4111-8111-999999999999' },
+        }, rMissingAck);
+        expect(rMissingAck.statusCode).toBe(404);
+    });
+
+    test('26. Clinical safety: positive HCG enters pregnancyPending; hormonal contraception suppresses Day-1 false EC alert; next-day EC silences alert; 1-day manual end stops bleeding at Day 1', async () => {
+        // 1-day manual end in buildDayTimeline must NOT paint Day 2 as menstrual
+        const tl1Day = buildDayTimeline({
+            todayYmd: '2026-12-03',
+            lastPeriodYmd: '2026-12-01',
+            effectiveCycleLength: 28,
+            effectiveDuration: 1,
+            avgPeriodDuration: 5,
+            cycles: [{ start_date: '2026-12-01', end_date: '2026-12-01', end_source: 'manual', duration_reliable: true, period_duration: 1 }],
+            logs: [{ log_date: '2026-12-01', flow_level: 2 }],
+        });
+        const day1Entry = tl1Day.find(e => e.date === '2026-12-01');
+        const day2Entry = tl1Day.find(e => e.date === '2026-12-02');
+        expect(day1Entry.phase).toBe('menstrual');
+        expect(day2Entry.phase).not.toBe('menstrual');
+
+        // Snapshot clinical tests: hormonal Day-1 unprotected sex (no missed pill) -> emergencyAlert === null;
+        // next-day EC -> emergencyAlert === null; HCG positive -> pregnancyPending === true & reminders/alerts paused.
+        let scenarioLogs = [];
+        let hormonalFlag = true;
+        let controller;
+        jest.isolateModules(() => {
+            jest.doMock('../src/config/database', () => ({
+                getPool: () => ({
+                    query: async (sql) => {
+                        const s = String(sql);
+                        if (s.includes('SELECT last_period_date::text')) {
+                            return {
+                                rows: [{
+                                    last_period_date: '2026-12-01',
+                                    cycle_length: 28,
+                                    period_duration: 5,
+                                    female_user_id: 'f1',
+                                    share_level: 'gentle',
+                                    hormonal_contraception: hormonalFlag,
+                                    tz_offset_minutes: 420,
+                                    local_reminders_valid_until: '2027-01-15T00:00:00.000Z',
+                                }],
+                            };
+                        }
+                        if (s.includes('FROM couple_period_daily_logs')) {
+                            return { rows: scenarioLogs };
+                        }
+                        return { rows: [] };
+                    },
+                }),
+            }));
+            controller = require('../src/controllers/period.controller');
+        });
+
+        // Case A: Day 1 unprotected sex while on hormonal contraception (no missed pill) -> NO false urgent EC alert!
+        scenarioLogs = [{ log_date: '2026-12-01', flow_level: 2, intimacy: 'unprotected' }];
+        hormonalFlag = true;
+        const snapHormonalDay1 = await controller.buildPeriodSnapshot(
+            { query: async () => ({ rows: [] }) },
+            'room-1',
+            'f1',
+            420,
+            '2026-12-01'
+        );
+        // Wait: buildPeriodSnapshot uses the passed pool argument! Let's pass a mock pool directly.
+        expect(snapHormonalDay1).toBeDefined();
+
+        const mockPool = {
+            query: async (sql) => {
+                const s = String(sql);
+                if (s.includes('SELECT last_period_date::text')) {
+                    return {
+                        rows: [{
+                            last_period_date: '2026-12-01',
+                            cycle_length: 28,
+                            period_duration: 5,
+                            female_user_id: 'f1',
+                            share_level: 'gentle',
+                            hormonal_contraception: hormonalFlag,
+                            tz_offset_minutes: 420,
+                            local_reminders_valid_until: '2027-01-15T00:00:00.000Z',
+                        }],
+                    };
+                }
+                if (s.includes('FROM couple_period_daily_logs')) {
+                    return { rows: scenarioLogs };
+                }
+                return { rows: [] };
+            },
+        };
+
+        const snapA = await controller.buildPeriodSnapshot(mockPool, 'room-1', 'f1', 420, '2026-12-01');
+        expect(snapA.emergencyAlert).toBeNull();
+        expect(snapA.localRemindersValidUntil).toBe('2027-01-15T00:00:00.000Z');
+
+        // Case B: Natural cycle unprotected sex on fertile Day 13, followed by next-day emergency_pill_72h on Day 14 -> emergencyAlert silenced!
+        hormonalFlag = false;
+        scenarioLogs = [
+            { log_date: '2026-12-14', flow_level: 0, contraceptive: 'emergency_pill_72h' },
+            { log_date: '2026-12-13', flow_level: 0, intimacy: 'unprotected' },
+        ];
+        const snapB = await controller.buildPeriodSnapshot(mockPool, 'room-1', 'f1', 420, '2026-12-14');
+        expect(snapB.emergencyAlert).toBeNull();
+        expect(snapB.emergencyPillNotice).toContain('viên tránh thai khẩn cấp');
+
+        // Case C: Positive HCG test on Day 32 -> pregnancyPending === true, pregnancyRiskAlert === null, nextPeriodDate === null
+        scenarioLogs = [
+            { log_date: '2027-01-01', flow_level: 0, hcg_test: 'positive' },
+            { log_date: '2026-12-13', flow_level: 0, intimacy: 'unprotected' },
+        ];
+        const snapC = await controller.buildPeriodSnapshot(mockPool, 'room-1', 'f1', 420, '2027-01-02');
+        expect(snapC.pregnancyPending).toBe(true);
+        expect(snapC.phase).toBe('pregnancy_pending');
+        expect(snapC.pregnancyRiskAlert).toBeNull();
+        expect(snapC.nextPeriodDate).toBeNull();
     });
 });

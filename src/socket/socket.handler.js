@@ -1095,47 +1095,12 @@ function initSocket(io) {
             }
         });
 
-        // ── Event: period SOS alert ──────────────────────────────────────────────
-        socket.on('period:sos', async (payload = {}) => {
-            if (!socket.coupleRoomId) return;
-            const senderName = socket.dbUser.display_name || 'Bé cưng';
-            const { note = 'Em đau bụng và mệt quá, cần được ôm...', symptom = 'cramps' } = payload;
-
-            socket.to(`room:${socket.coupleRoomId}`).emit('period:sos', {
-                senderId: userId,
-                senderName,
-                symptom,
-                note,
-                sentAt: new Date().toISOString(),
+        // ── Event: period SOS alert (deprecated direct socket push; must use REST POST /api/couple/period/sos) ──
+        socket.on('period:sos', async () => {
+            logger.warn(`[Socket] Rejected direct period:sos emit from user ${userId}; clients must use POST /api/couple/period/sos`);
+            socket.emit('period:sos_rejected', {
+                error: 'Vui lòng gửi tín hiệu chăm sóc qua API /api/couple/period/sos.',
             });
-
-            try {
-                const partnerRes = await query(
-                    `SELECT u.id, u.fcm_token
-                     FROM users u
-                     JOIN couple_rooms cr ON (cr.user_a_id = u.id OR cr.user_b_id = u.id)
-                     WHERE cr.id = $1 AND u.id != $2 AND cr.status = 'active'
-                     LIMIT 1`,
-                    [socket.coupleRoomId, userId]
-                );
-                if (partnerRes.rows.length) {
-                    const partner = partnerRes.rows[0];
-                    if (partner.fcm_token) {
-                        await sendPushNotification({
-                            token: partner.fcm_token,
-                            title: `🍓 ${senderName} cần bạn dỗ dành nè!`,
-                            body: note,
-                            data: {
-                                type: 'PERIOD_SOS',
-                                symptom: String(symptom),
-                                senderName: String(senderName),
-                            },
-                        });
-                    }
-                }
-            } catch (err) {
-                logger.error(`[Socket] period:sos FCM error: ${err.message}`);
-            }
         });
 
         // ── Event: trip heading out notification ────────────────────────────────

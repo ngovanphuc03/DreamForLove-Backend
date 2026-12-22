@@ -39,6 +39,8 @@ function startCleanupJob() {
                     'food_items',
                     'trip_plans',
                     'milestones',
+                    'couple_period_care_events',
+                    'couple_period_reminder_dispatches',
                     'couple_period_daily_logs',
                     'couple_period_cycles',
                     'couple_period_settings',
@@ -75,6 +77,18 @@ function startCleanupJob() {
 
                 logger.info(`[Cron] Purged ${del.rowCount} couple_room(s) and all child data.`);
             });
+
+            // 4. Daily TTL pruning for ephemeral Period Care Loop & reminder dispatch tables
+            try {
+                await query(
+                    `DELETE FROM couple_period_care_events WHERE created_at < NOW() - INTERVAL '30 days'`
+                );
+                await query(
+                    `DELETE FROM couple_period_reminder_dispatches WHERE sent_at < NOW() - INTERVAL '90 days'`
+                );
+            } catch (ttlErr) {
+                logger.warn(`[Cron] Period ephemeral TTL cleanup skipped: ${ttlErr.message}`);
+            }
         } catch (err) {
             if (process.env.NODE_ENV !== 'production' && err.code === 'ECONNREFUSED') {
                 return; // DB not available in dev

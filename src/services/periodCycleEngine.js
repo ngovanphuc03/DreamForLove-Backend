@@ -47,8 +47,21 @@ function normalizeYMD(raw) {
         return `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
     }
     const str = String(raw).trim();
-    const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (match) return `${match[1]}-${match[2]}-${match[3]}`;
+    const match = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
+    if (match) {
+        const y = parseInt(match[1], 10);
+        const m = parseInt(match[2], 10);
+        const d = parseInt(match[3], 10);
+        if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== m || dt.getUTCDate() !== d) {
+            return null;
+        }
+        return `${match[1]}-${match[2]}-${match[3]}`;
+    }
+    if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(str)) {
+        return null;
+    }
     const d = new Date(str);
     if (Number.isNaN(d.getTime())) return null;
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
@@ -88,11 +101,11 @@ function wilcoxFertilityForOffset(offsetFromOvulation) {
         case -3:
             return { fertility: 'high', fertilityChancePercent: 20, fertilityLabel: 'CAO (~20% xác suất)' };
         case -2:
-            return { fertility: 'peak', fertilityChancePercent: 28, fertilityLabel: 'RẤT CAO ⭐ (~28% xác suất)' };
+            return { fertility: 'peak', fertilityChancePercent: 28, fertilityLabel: 'RẤT CAO (~28% xác suất)' };
         case -1:
-            return { fertility: 'peak', fertilityChancePercent: 31, fertilityLabel: 'RẤT CAO ⭐ (~31% xác suất)' };
+            return { fertility: 'peak', fertilityChancePercent: 31, fertilityLabel: 'RẤT CAO (~31% xác suất)' };
         case 0:
-            return { fertility: 'peak', fertilityChancePercent: 33, fertilityLabel: 'ĐỈNH ĐIỂM ⭐ (~33% xác suất)' };
+            return { fertility: 'peak', fertilityChancePercent: 33, fertilityLabel: 'ĐỈNH ĐIỂM (~33% xác suất)' };
         case 1:
             return { fertility: 'low', fertilityChancePercent: 2, fertilityLabel: 'Rất thấp (~2% hậu rụng trứng)' };
         default:
@@ -267,8 +280,11 @@ function computeCyclesFromLogs({
 
         const current = clusters[clusters.length - 1];
 
-        // Explicit user decision: always start a new cycle
-        if (entry.flowIntent === 'new_cycle') {
+        // Explicit user decision: start a new cycle (strictly enforce >= STORE_MIN_CYCLE gap from current start)
+        if (
+            entry.flowIntent === 'new_cycle' &&
+            diffDaysYMD(current.startDate, entry.date) >= PERIOD_THRESHOLDS.STORE_MIN_CYCLE
+        ) {
             const manualEnd = manualEnds.get(entry.date) || null;
             clusters.push({
                 startDate: entry.date,
@@ -580,6 +596,7 @@ function buildPredictionMeta({
     biomarkerNote = null,
     unreliableSingleDayCount = 0,
     isIrregular = false,
+    hormonalContraception = false,
 } = {}) {
     const sampleCount = predictLengths.length;
     let windowRadiusDays;
@@ -632,12 +649,14 @@ function buildPredictionMeta({
         reasons.push(`Dùng độ dài chu kỳ mặc định bạn đã cài đặt (${effectiveCycleLength} ngày).`);
     }
 
-    if (lutealInfo.source === 'learned') {
-        reasons.push(`Pha hoàng thể cá nhân: ${lutealInfo.length} ngày (tự học từ ${lutealInfo.sampleCount} chu kỳ có LH/BBT).`);
-    } else if (lutealInfo.source === 'manual') {
-        reasons.push(`Pha hoàng thể theo cài đặt của bạn: ${lutealInfo.length} ngày.`);
-    } else {
-        reasons.push(`Pha hoàng thể mặc định: ${lutealInfo.length} ngày (chưa đủ ≥ 3 chu kỳ xác nhận LH/BBT).`);
+    if (!hormonalContraception) {
+        if (lutealInfo.source === 'learned') {
+            reasons.push(`Pha hoàng thể cá nhân: ${lutealInfo.length} ngày (tự học từ ${lutealInfo.sampleCount} chu kỳ có LH/BBT).`);
+        } else if (lutealInfo.source === 'manual') {
+            reasons.push(`Pha hoàng thể theo cài đặt của bạn: ${lutealInfo.length} ngày.`);
+        } else {
+            reasons.push(`Pha hoàng thể mặc định: ${lutealInfo.length} ngày (chưa đủ ≥ 3 chu kỳ xác nhận LH/BBT).`);
+        }
     }
 
     if (isDynamicShifted && ovulationDate) {
@@ -651,6 +670,9 @@ function buildPredictionMeta({
     if (isIrregular) {
         reasons.push(`Bạn đang bật chế độ chu kỳ không đều — khoảng dự đoán được mở rộng ±${windowRadiusDays} ngày để phản ánh đúng nhịp tự nhiên.`);
     }
+    if (hormonalContraception) {
+        reasons.push('Đang bật chế độ tránh thai nội tiết — dự đoán rụng trứng được tạm ẩn theo cơ chế ức chế rụng trứng.');
+    }
 
     return {
         windowStart,
@@ -662,6 +684,7 @@ function buildPredictionMeta({
         personalLutealLength: lutealInfo.length,
         lutealSource: lutealInfo.source,
         isIrregular: Boolean(isIrregular),
+        hormonalContraception: Boolean(hormonalContraception),
         reasons,
     };
 }
@@ -675,6 +698,7 @@ function buildDayTimeline({
     lastPeriodYmd,
     effectiveCycleLength = 28,
     effectiveDuration = 5,
+    avgPeriodDuration = null,
     ovulationDay = 14,
     fertileWindowStart = 9,
     fertileWindowEnd = 15,
@@ -684,16 +708,109 @@ function buildDayTimeline({
     logs = [],
     pastDays = 45,
     futureDays = 65,
+    hormonalContraception = false,
+    pregnancyPending = false,
 } = {}) {
     const cleanToday = normalizeYMD(todayYmd);
     const cleanLast = normalizeYMD(lastPeriodYmd);
     if (!cleanToday || !cleanLast) return [];
 
+    const isHormonal = Boolean(hormonalContraception || statusData?.hormonalContraception);
+    const isPregnant = Boolean(pregnancyPending || statusData?.pregnancyPending);
     const avgLen = clampInt(effectiveCycleLength, 20, 45, 28);
-    const avgDur = clampInt(effectiveDuration, 2, 10, 5);
+    const currentDur = clampInt(effectiveDuration, 1, 14, 5);
+    const avgDur = clampInt(avgPeriodDuration ?? effectiveDuration, 2, 10, 5);
     const lutealLen = clampInt(predictionMeta?.personalLutealLength, 10, 17, 14);
-    const winStart = predictionMeta?.windowStart || null;
-    const winEnd = predictionMeta?.windowEnd || null;
+    const winStart = isPregnant ? null : (predictionMeta?.windowStart || null);
+    const winEnd = isPregnant ? null : (predictionMeta?.windowEnd || null);
+
+    const hormonalLabel = 'Đang dùng tránh thai nội tiết';
+
+    function makeBleedEntry({ d, cDay, cDur, isFuture, predicted }) {
+        return {
+            date: d,
+            cycleDay: cDay,
+            phase: 'menstrual',
+            phaseName: isHormonal
+                ? (isFuture ? 'Dự kiến kỳ nghỉ thuốc' : 'Kỳ nghỉ thuốc')
+                : (isFuture ? 'Dự kiến hành kinh' : 'Ngày Đèn Đỏ'),
+            statusText: isHormonal
+                ? (isFuture ? `Dự kiến ra máu nghỉ thuốc (${cDur} ngày)` : `Ngày ${cDay} nghỉ thuốc`)
+                : (isFuture ? `Dự kiến kỳ kinh (${cDur} ngày)` : `Ngày ${cDay} hành kinh`),
+            fertilityLabel: isHormonal ? hormonalLabel : 'Rất Thấp (< 1%)',
+            fertilityChancePercent: isHormonal ? 0 : 1,
+            isPredicted: predicted,
+        };
+    }
+
+    function makeNonBleedEntry({ d, cDay, spanLen, ovDay, fStart, fEnd, isPredicted }) {
+        const left = Math.max(0, spanLen - cDay + 1);
+        if (isHormonal) {
+            const isPreBleed = left <= 4;
+            return {
+                date: d,
+                cycleDay: cDay,
+                phase: isPreBleed ? 'luteal' : 'follicular',
+                phaseName: isPreBleed ? 'Sắp tới kỳ nghỉ thuốc' : 'Chu kỳ dùng thuốc nội tiết',
+                statusText: isPredicted && left <= 4
+                    ? `Còn ${left} ngày tới kỳ nghỉ thuốc`
+                    : `Còn ${left} ngày tới kỳ dự kiến`,
+                fertilityLabel: hormonalLabel,
+                fertilityChancePercent: 0,
+                isPredicted,
+            };
+        }
+
+        const w = wilcoxFertilityForOffset(cDay - ovDay);
+        if (cDay === ovDay) {
+            return {
+                date: d,
+                cycleDay: cDay,
+                phase: 'ovulation',
+                phaseName: 'Đỉnh Rụng Trứng',
+                statusText: isPredicted ? 'Khả năng thụ thai cao nhất' : 'Ngày rụng trứng ước tính',
+                fertilityLabel: w.fertilityLabel,
+                fertilityChancePercent: w.fertilityChancePercent,
+                isPredicted,
+            };
+        }
+        if (cDay >= fStart && cDay <= fEnd) {
+            return {
+                date: d,
+                cycleDay: cDay,
+                phase: cDay <= ovDay ? 'ovulation' : 'luteal',
+                phaseName: cDay <= ovDay ? 'Cửa Sổ Thụ Thai' : 'Hậu Rụng Trứng',
+                statusText: cDay <= ovDay
+                    ? 'Vùng dễ thụ thai'
+                    : (isPredicted ? 'Hậu rụng trứng (~2%)' : 'Sau rụng trứng'),
+                fertilityLabel: w.fertilityLabel,
+                fertilityChancePercent: w.fertilityChancePercent,
+                isPredicted,
+            };
+        }
+        if (cDay < fStart) {
+            return {
+                date: d,
+                cycleDay: cDay,
+                phase: 'follicular',
+                phaseName: 'Pha Nang Trứng',
+                statusText: `Còn ${left} ngày tới kỳ`,
+                fertilityLabel: 'Thấp (~4%)',
+                fertilityChancePercent: 4,
+                isPredicted,
+            };
+        }
+        return {
+            date: d,
+            cycleDay: cDay,
+            phase: 'luteal',
+            phaseName: left <= 4 ? 'Pha Hoàng Thể (PMS)' : 'Pha Hoàng Thể',
+            statusText: `Còn ${left} ngày tới kỳ`,
+            fertilityLabel: left <= 4 ? 'Rất Thấp (< 1%)' : 'Thấp (Vùng an toàn)',
+            fertilityChancePercent: left <= 4 ? 1 : 3,
+            isPredicted,
+        };
+    }
 
     const sortedCycles = [...cycles]
         .map(c => ({
@@ -743,8 +860,18 @@ function buildDayTimeline({
 
         let entry = null;
 
-        // 1. Today uses exact fused Hero statusData
-        if (isToday && statusData) {
+        if (isPregnant && offset >= 0 && !hasFlow) {
+            entry = {
+                date: d,
+                cycleDay: Math.max(1, diffDaysYMD(cleanLast, d) + 1),
+                phase: 'pregnancy_pending',
+                phaseName: 'Đang theo dõi thai kỳ',
+                statusText: isToday ? 'Đã ghi nhận que thử HCG dương tính' : 'Đang tạm dừng dự báo kỳ kinh',
+                fertilityLabel: 'Đang theo dõi thai kỳ',
+                fertilityChancePercent: 0,
+                isPredicted: false,
+            };
+        } else if (isToday && statusData) {
             entry = {
                 date: d,
                 cycleDay: statusData.currentCycleDay,
@@ -757,10 +884,10 @@ function buildDayTimeline({
                         : (statusData.status === 'in_expected_window'
                             ? 'Trong khoảng dự kiến đến kỳ'
                             : (statusData.isPeriodToday || statusData.phase === 'menstrual'
-                                ? `Kỳ kinh · ${effectiveDuration} ngày`
+                                ? (isHormonal ? `Kỳ nghỉ thuốc · ${effectiveDuration} ngày` : `Kỳ kinh · ${effectiveDuration} ngày`)
                                 : `Còn ${statusData.daysUntilNext} ngày tới kỳ`))),
-                fertilityLabel: statusData.fertilityLabel,
-                fertilityChancePercent: statusData.fertilityChancePercent,
+                fertilityLabel: isHormonal ? hormonalLabel : statusData.fertilityLabel,
+                fertilityChancePercent: isHormonal ? 0 : statusData.fertilityChancePercent,
                 isPredicted: false,
             };
         } else if (hasFlow && !isMidcycleFlow) {
@@ -771,13 +898,13 @@ function buildDayTimeline({
                 date: d,
                 cycleDay: cDay,
                 phase: 'menstrual',
-                phaseName: 'Ngày Đèn Đỏ',
-                statusText: 'Đã ghi nhận hành kinh',
-                fertilityLabel: 'Rất Thấp (< 1%)',
-                fertilityChancePercent: 1,
+                phaseName: isHormonal ? 'Kỳ nghỉ thuốc' : 'Ngày Đèn Đỏ',
+                statusText: isHormonal ? 'Đã ghi nhận ra máu nghỉ thuốc' : 'Đã ghi nhận hành kinh',
+                fertilityLabel: isHormonal ? hormonalLabel : 'Rất Thấp (< 1%)',
+                fertilityChancePercent: isHormonal ? 0 : 1,
                 isPredicted: false,
             };
-        } else if (hasLhPeak) {
+        } else if (hasLhPeak && !isHormonal) {
             const matchedCycle = [...sortedCycles].reverse().find(c => diffDaysYMD(c.startDate, d) >= 0);
             const cDay = matchedCycle ? diffDaysYMD(matchedCycle.startDate, d) + 1 : 1;
             entry = {
@@ -786,7 +913,7 @@ function buildDayTimeline({
                 phase: 'ovulation',
                 phaseName: 'Que LH Dương Tính',
                 statusText: 'Dấu hiệu sắp rụng trứng',
-                fertilityLabel: 'ĐỈNH ĐIỂM ⭐ (~31%)',
+                fertilityLabel: 'ĐỈNH ĐIỂM (~31%)',
                 fertilityChancePercent: 31,
                 isPredicted: false,
             };
@@ -806,16 +933,13 @@ function buildDayTimeline({
                 // Bleeding window of recorded cycle (respects open/estimated duration!)
                 if (diffDaysYMD(c.startDate, d) >= 0 && diffDaysYMD(d, cEnd) >= 0) {
                     const cDay = diffDaysYMD(c.startDate, d) + 1;
-                    entry = {
-                        date: d,
-                        cycleDay: cDay,
-                        phase: 'menstrual',
-                        phaseName: isFuture ? 'Dự kiến hành kinh' : 'Ngày Đèn Đỏ',
-                        statusText: isFuture ? `Dự kiến kỳ kinh (${cDur} ngày)` : `Ngày ${cDay} hành kinh`,
-                        fertilityLabel: 'Rất Thấp (< 1%)',
-                        fertilityChancePercent: 1,
-                        isPredicted: isFuture || (c.endSource !== 'manual' && !c.durationReliable),
-                    };
+                    entry = makeBleedEntry({
+                        d,
+                        cDay,
+                        cDur,
+                        isFuture,
+                        predicted: isFuture || (c.endSource !== 'manual' && !c.durationReliable),
+                    });
                     break;
                 }
 
@@ -826,84 +950,49 @@ function buildDayTimeline({
                     const ovDay = Math.max(cDur + 2, actualLen - lutealLen);
                     const fStart = Math.max(cDur + 1, ovDay - 5);
                     const fEnd = Math.min(actualLen - 1, ovDay + 1);
-                    const w = wilcoxFertilityForOffset(cDay - ovDay);
-                    if (cDay === ovDay) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'ovulation', phaseName: 'Đỉnh Rụng Trứng',
-                            statusText: 'Ngày rụng trứng ước tính', fertilityLabel: w.fertilityLabel,
-                            fertilityChancePercent: w.fertilityChancePercent, isPredicted: false,
-                        };
-                    } else if (cDay >= fStart && cDay <= fEnd) {
-                        entry = {
-                            date: d, cycleDay: cDay,
-                            phase: cDay <= ovDay ? 'ovulation' : 'luteal',
-                            phaseName: cDay <= ovDay ? 'Cửa Sổ Thụ Thai' : 'Hậu Rụng Trứng',
-                            statusText: cDay <= ovDay ? 'Vùng dễ thụ thai' : 'Sau rụng trứng',
-                            fertilityLabel: w.fertilityLabel, fertilityChancePercent: w.fertilityChancePercent,
-                            isPredicted: false,
-                        };
-                    } else if (cDay < fStart) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'follicular', phaseName: 'Pha Nang Trứng',
-                            statusText: `Còn ${Math.max(0, actualLen - cDay + 1)} ngày tới kỳ`,
-                            fertilityLabel: 'Thấp (~4%)', fertilityChancePercent: 4, isPredicted: false,
-                        };
-                    } else {
-                        const left = Math.max(0, actualLen - cDay + 1);
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'luteal',
-                            phaseName: left <= 4 ? 'Pha Hoàng Thể (PMS)' : 'Pha Hoàng Thể',
-                            statusText: `Còn ${left} ngày tới kỳ`,
-                            fertilityLabel: left <= 4 ? 'Rất Thấp (< 1%)' : 'Thấp (Vùng an toàn)',
-                            fertilityChancePercent: left <= 4 ? 1 : 3, isPredicted: false,
-                        };
-                    }
+                    entry = makeNonBleedEntry({
+                        d,
+                        cDay,
+                        spanLen: actualLen,
+                        ovDay,
+                        fStart,
+                        fEnd,
+                        isPredicted: false,
+                    });
                     break;
                 }
             }
 
             if (!entry) {
                 const daysFromLast = diffDaysYMD(cleanLast, d);
+                const latestRecorded = sortedCycles.length > 0 ? sortedCycles[sortedCycles.length - 1] : null;
+                const manualEndedBeforeD = Boolean(
+                    latestRecorded &&
+                    latestRecorded.startDate === cleanLast &&
+                    latestRecorded.endSource === 'manual' &&
+                    latestRecorded.endDate &&
+                    diffDaysYMD(latestRecorded.endDate, d) > 0
+                );
                 if (daysFromLast >= 0 && daysFromLast < activeSpan) {
                     const cDay = daysFromLast + 1;
-                    const w = wilcoxFertilityForOffset(cDay - ovulationDay);
-                    if (cDay <= avgDur) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'menstrual',
-                            phaseName: isFuture ? 'Dự kiến hành kinh' : 'Ngày Đèn Đỏ',
-                            statusText: isFuture ? `Dự kiến kỳ kinh (${avgDur} ngày)` : `Ngày ${cDay} hành kinh`,
-                            fertilityLabel: 'Rất Thấp (< 1%)', fertilityChancePercent: 1, isPredicted: isFuture,
-                        };
-                    } else if (cDay === ovulationDay) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'ovulation', phaseName: 'Đỉnh Rụng Trứng',
-                            statusText: 'Khả năng thụ thai cao nhất', fertilityLabel: w.fertilityLabel,
-                            fertilityChancePercent: w.fertilityChancePercent, isPredicted: isFuture,
-                        };
-                    } else if (cDay >= fertileWindowStart && cDay <= fertileWindowEnd) {
-                        entry = {
-                            date: d, cycleDay: cDay,
-                            phase: cDay <= ovulationDay ? 'ovulation' : 'luteal',
-                            phaseName: cDay <= ovulationDay ? 'Cửa Sổ Thụ Thai' : 'Hậu Rụng Trứng',
-                            statusText: cDay <= ovulationDay ? 'Vùng dễ thụ thai' : 'Hậu rụng trứng (~2%)',
-                            fertilityLabel: w.fertilityLabel, fertilityChancePercent: w.fertilityChancePercent,
-                            isPredicted: isFuture,
-                        };
-                    } else if (cDay < fertileWindowStart) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'follicular', phaseName: 'Pha Nang Trứng',
-                            statusText: `Còn ${Math.max(0, activeSpan - cDay + 1)} ngày tới kỳ`,
-                            fertilityLabel: 'Thấp (~4%)', fertilityChancePercent: 4, isPredicted: isFuture,
-                        };
+                    if (!manualEndedBeforeD && cDay <= currentDur) {
+                        entry = makeBleedEntry({
+                            d,
+                            cDay,
+                            cDur: currentDur,
+                            isFuture,
+                            predicted: isFuture,
+                        });
                     } else {
-                        const left = Math.max(0, activeSpan - cDay + 1);
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'luteal',
-                            phaseName: left <= 4 ? 'Pha Hoàng Thể (PMS)' : 'Pha Hoàng Thể',
-                            statusText: `Còn ${left} ngày tới kỳ`,
-                            fertilityLabel: left <= 4 ? 'Rất Thấp (< 1%)' : 'Thấp (Vùng an toàn)',
-                            fertilityChancePercent: left <= 4 ? 1 : 3, isPredicted: isFuture,
-                        };
+                        entry = makeNonBleedEntry({
+                            d,
+                            cDay,
+                            spanLen: activeSpan,
+                            ovDay: ovulationDay,
+                            fStart: fertileWindowStart,
+                            fEnd: fertileWindowEnd,
+                            isPredicted: isFuture,
+                        });
                     }
                 } else if (daysFromLast >= activeSpan && !isFuture && isCurrentlyLate) {
                     const lateDays = daysFromLast - activeSpan;
@@ -919,8 +1008,8 @@ function buildDayTimeline({
                         statusText: isSnoozed
                             ? 'Đang chờ kỳ ghé'
                             : (inWin ? 'Trong khoảng dự kiến đến kỳ' : `Trễ ${lateDays} ngày`),
-                        fertilityLabel: 'Thấp',
-                        fertilityChancePercent: 3,
+                        fertilityLabel: isHormonal ? hormonalLabel : 'Thấp',
+                        fertilityChancePercent: isHormonal ? 0 : 3,
                         isPredicted: false,
                     };
                 } else if (daysFromLast < 0) {
@@ -930,38 +1019,9 @@ function buildDayTimeline({
                     const ovDay = Math.max(avgDur + 2, avgLen - lutealLen);
                     const fStart = Math.max(avgDur + 1, ovDay - 5);
                     const fEnd = Math.min(avgLen - 1, ovDay + 1);
-                    const w = wilcoxFertilityForOffset(cDay - ovDay);
-                    if (cDay <= avgDur) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'menstrual', phaseName: 'Dự kiến hành kinh',
-                            statusText: `Dự kiến kỳ kinh (${avgDur} ngày)`, fertilityLabel: 'Rất Thấp (< 1%)',
-                            fertilityChancePercent: 1, isPredicted: true,
-                        };
-                    } else if (cDay >= fStart && cDay <= fEnd) {
-                        entry = {
-                            date: d, cycleDay: cDay,
-                            phase: cDay <= ovDay ? 'ovulation' : 'luteal',
-                            phaseName: cDay === ovDay ? 'Đỉnh Rụng Trứng' : (cDay < ovDay ? 'Cửa Sổ Thụ Thai' : 'Hậu Rụng Trứng'),
-                            statusText: cDay <= ovDay ? 'Vùng dễ thụ thai' : 'Hậu rụng trứng (~2%)',
-                            fertilityLabel: w.fertilityLabel, fertilityChancePercent: w.fertilityChancePercent,
-                            isPredicted: true,
-                        };
-                    } else if (cDay < fStart) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'follicular', phaseName: 'Pha Nang Trứng',
-                            statusText: `Còn ${Math.max(0, avgLen - cDay + 1)} ngày tới kỳ`,
-                            fertilityLabel: 'Thấp (~4%)', fertilityChancePercent: 4, isPredicted: true,
-                        };
-                    } else {
-                        const left = Math.max(0, avgLen - cDay + 1);
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'luteal',
-                            phaseName: left <= 4 ? 'Pha Hoàng Thể (PMS)' : 'Pha Hoàng Thể',
-                            statusText: `Còn ${left} ngày tới kỳ`,
-                            fertilityLabel: left <= 4 ? 'Rất Thấp (< 1%)' : 'Thấp (Vùng an toàn)',
-                            fertilityChancePercent: left <= 4 ? 1 : 3, isPredicted: true,
-                        };
-                    }
+                    entry = cDay <= avgDur
+                        ? makeBleedEntry({ d, cDay, cDur: avgDur, isFuture: false, predicted: true })
+                        : makeNonBleedEntry({ d, cDay, spanLen: avgLen, ovDay, fStart, fEnd, isPredicted: true });
                 } else {
                     // Future predicted cycles anchored from activeNext (or tomorrow if overdue)
                     const futureBase = isCurrentlyLate ? addDaysYMD(cleanToday, 1) : activeNext;
@@ -971,43 +1031,15 @@ function buildDayTimeline({
                     const ovDay = Math.max(avgDur + 2, avgLen - lutealLen);
                     const fStart = Math.max(avgDur + 1, ovDay - 5);
                     const fEnd = Math.min(avgLen - 1, ovDay + 1);
-                    const w = wilcoxFertilityForOffset(cDay - ovDay);
-                    if (cDay <= avgDur) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'menstrual', phaseName: 'Dự kiến hành kinh',
-                            statusText: `Dự kiến kỳ kinh (${avgDur} ngày)`, fertilityLabel: 'Rất Thấp (< 1%)',
-                            fertilityChancePercent: 1, isPredicted: true,
-                        };
-                    } else if (cDay >= fStart && cDay <= fEnd) {
-                        entry = {
-                            date: d, cycleDay: cDay,
-                            phase: cDay <= ovDay ? 'ovulation' : 'luteal',
-                            phaseName: cDay === ovDay ? 'Đỉnh Rụng Trứng' : (cDay < ovDay ? 'Cửa Sổ Thụ Thai' : 'Hậu Rụng Trứng'),
-                            statusText: cDay <= ovDay ? 'Vùng dễ thụ thai' : 'Hậu rụng trứng (~2%)',
-                            fertilityLabel: w.fertilityLabel, fertilityChancePercent: w.fertilityChancePercent,
-                            isPredicted: true,
-                        };
-                    } else if (cDay < fStart) {
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'follicular', phaseName: 'Pha Nang Trứng',
-                            statusText: `Còn ${Math.max(0, avgLen - cDay + 1)} ngày tới kỳ`,
-                            fertilityLabel: 'Thấp (~4%)', fertilityChancePercent: 4, isPredicted: true,
-                        };
-                    } else {
-                        const left = Math.max(0, avgLen - cDay + 1);
-                        entry = {
-                            date: d, cycleDay: cDay, phase: 'luteal',
-                            phaseName: left <= 4 ? 'Pha Hoàng Thể (PMS)' : 'Pha Hoàng Thể',
-                            statusText: `Còn ${left} ngày tới kỳ`,
-                            fertilityLabel: left <= 4 ? 'Rất Thấp (< 1%)' : 'Thấp (Vùng an toàn)',
-                            fertilityChancePercent: left <= 4 ? 1 : 3, isPredicted: true,
-                        };
-                    }
+                    entry = cDay <= avgDur
+                        ? makeBleedEntry({ d, cDay, cDur: avgDur, isFuture: true, predicted: true })
+                        : makeNonBleedEntry({ d, cDay, spanLen: avgLen, ovDay, fStart, fEnd, isPredicted: true });
                 }
             }
         }
 
-        const isRiskyIntimacy = hasIntimacy &&
+        const isRiskyIntimacy = !isHormonal &&
+            hasIntimacy &&
             intimacyAct === 'unprotected' &&
             entry.fertilityChancePercent >= 10;
 
@@ -1029,7 +1061,11 @@ function buildDayTimeline({
 /**
  * Safe predictive care forecast for partner (strictly NO sensitive medical/intimacy data).
  */
-function buildPartnerCareForecast({ statusData = null, symptomPatterns = [] } = {}) {
+function buildPartnerCareForecast({
+    statusData = null,
+    symptomPatterns = [],
+    shareLevel = 'gentle',
+} = {}) {
     if (!statusData) return null;
     const daysLeft = statusData.daysUntilNext ?? 99;
     const isMenstrual = statusData.phase === 'menstrual';
@@ -1040,16 +1076,18 @@ function buildPartnerCareForecast({ statusData = null, symptomPatterns = [] } = 
     }
 
     const patternKey = isMenstrual ? 'menstrual' : 'luteal';
-    const matched = symptomPatterns.find(p => p.phase === patternKey);
+    const matched = shareLevel === 'detailed'
+        ? symptomPatterns.find(p => p.phase === patternKey)
+        : null;
     const tips = [];
     if (isMenstrual) {
         tips.push('Chuẩn bị sẵn trà gừng ấm hoặc túi chườm bụng 40°C.');
     } else {
-        tips.push(`Còn khoảng ${daysLeft} ngày nữa tới kỳ — chuẩn bị sẵn đồ ngọt nhẹ nàng thích nhé.`);
+        tips.push(`Còn khoảng ${daysLeft} ngày nữa tới kỳ — chuẩn bị sẵn đồ ngọt nhẹ người ấy thích nhé.`);
     }
     if (matched?.topSymptoms?.length) {
         const topSym = matched.topSymptoms[0].name;
-        tips.push(`Ở pha này nàng hay gặp "${topSym}" — hỏi han nhẹ nhàng và ưu tiên nghỉ ngơi.`);
+        tips.push(`Ở pha này người ấy hay gặp "${topSym}" — hỏi han nhẹ nhàng và ưu tiên nghỉ ngơi.`);
     } else if (matched?.topMoods?.length) {
         const topMood = matched.topMoods[0].name;
         tips.push(`Tâm trạng thường gặp ở pha này: "${topMood}" — kiên nhẫn lắng nghe nhé.`);
@@ -1060,8 +1098,8 @@ function buildPartnerCareForecast({ statusData = null, symptomPatterns = [] } = 
         daysUntil: isMenstrual ? 0 : Math.max(0, daysLeft),
         targetPhase: isMenstrual ? 'menstrual' : 'pms',
         headline: isMenstrual
-            ? 'Chăm sóc dịu dàng trong kỳ dâu'
-            : `Dự báo chăm nàng ${daysLeft} ngày tới`,
+            ? 'Chăm sóc dịu dàng trong kỳ'
+            : `Dự báo chăm sóc ${daysLeft} ngày tới`,
         topComfortTips: tips.slice(0, 2),
     };
 }
@@ -1101,17 +1139,23 @@ function tagNewClusterStarts(addDates = [], existingFlowDates = [], existingCycl
     const seenStarts = [...knownStarts];
 
     for (const cl of clusters) {
-        // Does this cluster extend an existing bleeding day within <= 3 days before cl.start?
+        // Does this cluster attach to an existing bleeding day within <= 3 days before cl.start OR after cl.end?
         const attachesToExisting = existingFlows.some((f) => {
-            const diff = diffDaysYMD(f, cl.start);
-            return diff >= 0 && diff <= PERIOD_THRESHOLDS.MERGE_MAX_GAP_DAYS;
+            const beforeDiff = diffDaysYMD(f, cl.start);
+            const afterDiff = diffDaysYMD(cl.end, f);
+            return (beforeDiff >= 0 && beforeDiff <= PERIOD_THRESHOLDS.MERGE_MAX_GAP_DAYS) ||
+                (afterDiff >= 0 && afterDiff <= PERIOD_THRESHOLDS.MERGE_MAX_GAP_DAYS);
         });
         if (attachesToExisting) continue;
 
-        // Find the latest cycle start strictly before cl.start
+        // Enforce >= STORE_MIN_CYCLE gap from both nearest preceding AND nearest following cycle starts
         const prevStarts = seenStarts.filter(s => diffDaysYMD(s, cl.start) > 0).sort();
         const prevStart = prevStarts.length > 0 ? prevStarts[prevStarts.length - 1] : null;
-        if (!prevStart || diffDaysYMD(prevStart, cl.start) >= PERIOD_THRESHOLDS.STORE_MIN_CYCLE) {
+        const nextStarts = seenStarts.filter(s => diffDaysYMD(cl.start, s) > 0).sort();
+        const nextStart = nextStarts.length > 0 ? nextStarts[0] : null;
+        const okPrev = !prevStart || diffDaysYMD(prevStart, cl.start) >= PERIOD_THRESHOLDS.STORE_MIN_CYCLE;
+        const okNext = !nextStart || diffDaysYMD(cl.start, nextStart) >= PERIOD_THRESHOLDS.STORE_MIN_CYCLE;
+        if (okPrev && okNext) {
             autoNewCycleStartDates.push(cl.start);
             seenStarts.push(cl.start);
         }

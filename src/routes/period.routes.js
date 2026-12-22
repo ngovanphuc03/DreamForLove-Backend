@@ -2,14 +2,18 @@ const express = require('express');
 const router = express.Router();
 const { verifyAuth } = require('../middleware/auth.middleware');
 const { requireCouple } = require('../middleware/couple.middleware');
+const { periodCareLimiter, periodSosAckLimiter } = require('../middleware/rateLimiter');
 const {
     getPeriodData,
     updatePeriodSettings,
     updatePeriodReminders,
+    updatePartnerPreferences,
     ackLocalReminders,
     snoozeLatePeriod,
     sendPeriodSOS,
+    ackPeriodSOS,
     sendPeriodCare,
+    sendPeriodCareThanks,
     setPeriodRole,
     getDailyLogs,
     upsertDailyLog,
@@ -29,9 +33,12 @@ router.get('/', getPeriodData);
 router.put('/', updatePeriodSettings);
 router.put('/reminders', updatePeriodReminders);
 router.put('/reminders/ack', ackLocalReminders);
+router.put('/partner-prefs', updatePartnerPreferences);
 router.post('/snooze-late', snoozeLatePeriod);
-router.post('/sos', sendPeriodSOS);
-router.post('/care', sendPeriodCare);
+router.post('/sos', periodCareLimiter, sendPeriodSOS);
+router.post('/sos/:id/ack', periodSosAckLimiter, ackPeriodSOS);
+router.post('/care', periodCareLimiter, sendPeriodCare);
+router.post('/care/thanks', periodCareLimiter, sendPeriodCareThanks);
 router.post('/role', setPeriodRole);
 router.get('/logs', getDailyLogs);
 router.post('/log', upsertDailyLog);

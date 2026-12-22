@@ -53,10 +53,38 @@ const heartbeatLimiter = rateLimit({
     skip: (req) => !req.dbUser,  // Skip if not yet authenticated (will 401 anyway)
 });
 
+/**
+ * Per-USER Period Care Loop limiter: max 6 SOS / care / thanks actions per 5 min.
+ */
+const periodCareLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 6,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => req.dbUser?.id ?? req.ip,
+    message: { error: 'Bạn gửi tín hiệu chăm sóc hơi nhanh, hãy đợi vài phút rồi thử lại nhé.' },
+    skip: (req) => !req.dbUser,
+});
+
+/**
+ * Per-USER Period SOS acknowledgement limiter: max 30 acks per 5 min.
+ */
+const periodSosAckLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => req.dbUser?.id ?? req.ip,
+    message: { error: 'Thao tác quá nhanh, vui lòng thử lại sau ít phút.' },
+    skip: (req) => !req.dbUser,
+});
+
 module.exports = {
     apiLimiter,
     authLimiter,
     codeLimiter,
     generateCodeLimiter,
     heartbeatLimiter,
+    periodCareLimiter,
+    periodSosAckLimiter,
 };

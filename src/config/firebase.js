@@ -72,6 +72,7 @@ async function sendPushNotification(arg1, arg2) {
     );
 
     const pushType = String(stringData.type || 'general').toLowerCase();
+    const isPeriodPush = pushType.startsWith('period_');
     const isUrgentHeartbeat =
         pushType === 'heartbeat_ping' ||
         pushType === 'warm_hug' ||
@@ -79,7 +80,7 @@ async function sendPushNotification(arg1, arg2) {
         pushType === 'partner_reaction' ||
         pushType === 'period_sos';
     const collapseKey = `love_update_${pushType}`;
-    const channelId = 'heartbeat_channel';
+    const channelId = isPeriodPush ? 'period_reminder_channel' : 'heartbeat_channel';
 
     // AndroidConfig.ttl is in MILLISECONDS (86,400,000 ms = 24 hours)
     // Omit collapseKey for urgent heartbeats so FCM never drops consecutive pulses in Doze mode.
@@ -96,6 +97,7 @@ async function sendPushNotification(arg1, arg2) {
                 channelId,
                 sound: 'default',
                 priority: 'high',
+                ...(isPeriodPush ? { visibility: 'private' } : {}),
                 clickAction: 'FLUTTER_NOTIFICATION_CLICK',
             },
         },
